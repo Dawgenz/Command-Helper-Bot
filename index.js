@@ -2312,66 +2312,81 @@ app.get('/snippets', async (req, res) => {
   res.send(`
     <html>
     ${getHead('Impulse | Snippets')}
-    <body class="bg-[#0b0f1a] text-slate-200 p-6">
-        <div class="max-w-5xl mx-auto">
+    <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6">
+        <div class="max-w-6xl mx-auto">
             ${getNav('snippets', req.user)}
 
-            <div class="flex justify-between items-center mb-6">
-                <h1 class="text-2xl font-black text-white uppercase">Snippets</h1>
-                <a href="/snippets/new" class="bg-[#FFAA00] text-black px-4 py-2 rounded-lg text-[10px] font-black uppercase">
+            <div class="flex items-center justify-between mb-8">
+                <div>
+                    <h1 class="text-3xl font-black text-white uppercase tracking-tighter">Snippet <span class="text-[#FFAA00]">Manager</span></h1>
+                    <p class="text-xs text-slate-500 uppercase font-bold tracking-widest">Reusable Embeds & Slash Command Responses</p>
+                </div>
+                <a href="/snippets/new" class="bg-[#FFAA00] hover:bg-[#FFC040] text-black px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition shadow-lg shadow-amber-500/10">
                     + Create Snippet
                 </a>
             </div>
 
-            <div class="space-y-3">
+            ${
+              snippets.length === 0
+                ? `
+            <div class="text-center py-20 bg-slate-900/20 rounded-2xl border border-slate-800/60">
+                <p class="text-slate-500 text-sm font-bold uppercase tracking-widest mb-2">No Snippets Yet</p>
+                <p class="text-slate-600 text-xs">Click <span class="text-[#FFAA00] font-bold">+ Create Snippet</span> to build your first reusable embed.</p>
+            </div>`
+                : `
+            <div class="grid gap-4">
                 ${snippets
                   .map(s => {
-                    // Look up the guild name for better UI
                     const guild = client.guilds.cache.get(s.guild_id)
+                    const creatorName = sanitize(resolveUserName(s.created_by))
+                    const accentColor = /^#[0-9a-fA-F]{6}$/.test(s.color || '')
+                      ? s.color
+                      : '#FFAA00'
                     return `
-                    <div class="bg-slate-900/40 p-4 rounded-xl border border-slate-800 flex justify-between items-center">
-                        <div>
-                            <div class="flex items-center gap-2">
-                                <p class="font-bold text-white">${sanitize(
+                    <div class="bg-slate-900/40 p-5 rounded-xl border border-slate-800 flex items-center justify-between gap-4 hover:border-slate-700 transition" style="border-left: 4px solid ${accentColor}">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-2.5 flex-wrap">
+                                <code class="text-sm font-black text-[#FFAA00] bg-[#FFAA00]/10 px-2.5 py-0.5 rounded-lg border border-[#FFAA00]/20">/snippet ${sanitize(
                                   s.name
-                                )}</p>
-                                <span class="text-[9px] bg-slate-800 px-2 py-0.5 rounded text-slate-500">${sanitize(
+                                )}</code>
+                                <span class="text-[9px] font-black uppercase tracking-wider bg-slate-800 px-2 py-0.5 rounded text-slate-400">${sanitize(
                                   guild ? guild.name : 'Unknown Server'
                                 )}</span>
+                                <span class="text-[10px] text-slate-500">by <span class="text-slate-400 font-bold">@${creatorName}</span></span>
                             </div>
-                            <p class="text-[10px] text-slate-500">ID: ${sanitize(
-                              s.created_by
-                            )}</p>
-                            <p class="text-xs text-slate-400">${sanitize(
-                              s.title || 'No title'
+                            <p class="text-xs text-slate-300 font-medium mt-2 truncate">${sanitize(
+                              s.title || s.description || 'No title or description'
                             )}</p>
                         </div>
-                        <div class="flex items-center gap-3">
+                        <div class="flex items-center gap-4 shrink-0">
                             <form method="POST" action="/snippets/toggle/${
                               s.id
-                            }" class="inline m-0">
+                            }" class="m-0">
                                 ${csrfInput(req)}
-                                <button type="submit" class="text-[9px] uppercase font-black ${
-                                  s.enabled ? 'text-emerald-400' : 'text-rose-500'
-                                } hover:underline bg-transparent border-0 cursor-pointer p-0">
+                                <button type="submit" class="text-[9px] px-2.5 py-1 rounded border font-black uppercase cursor-pointer transition ${
+                                  s.enabled
+                                    ? 'text-emerald-400 border-emerald-500/20 bg-emerald-500/10 hover:bg-emerald-500/20'
+                                    : 'text-rose-400 border-rose-500/20 bg-rose-500/10 hover:bg-rose-500/20'
+                                }">
                                     ${s.enabled ? 'Enabled' : 'Disabled'}
                                 </button>
                             </form>
                             <a href="/snippets/edit/${
                               s.id
-                            }" class="text-xs text-sky-400 hover:underline">Edit</a>
+                            }" class="text-[10px] font-black uppercase tracking-widest text-sky-400 hover:text-sky-300 transition">Edit</a>
                             <form method="POST" action="/snippets/delete/${
                               s.id
-                            }" class="inline m-0" onsubmit="return confirm('Delete this snippet?')">
+                            }" class="m-0" onsubmit="return confirm('Delete this snippet?')">
                                 ${csrfInput(req)}
-                                <button type="submit" class="text-xs text-rose-500 hover:underline bg-transparent border-0 cursor-pointer p-0">Delete</button>
+                                <button type="submit" class="text-rose-500 hover:text-rose-400 text-[10px] font-black uppercase tracking-widest transition bg-transparent border-0 cursor-pointer p-0">Delete</button>
                             </form>
                         </div>
                     </div>
                 `
                   })
                   .join('')}
-            </div>
+            </div>`
+            }
         </div>
     </body>
     </html>
@@ -2504,14 +2519,18 @@ app.get('/snippets/new', (req, res) => {
                 </form>
 
                 <div class="sticky top-6">
-                    <div class="bg-[#313338] p-4 rounded-sm shadow-2xl font-['gg_sans',_sans-serif]">
+                    <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-4 block text-center">Live Preview</label>
+                    <div class="bg-[#313338] p-4 rounded-xl border border-slate-800 shadow-2xl font-['gg_sans',_sans-serif]">
                         <div class="flex items-start gap-4">
-                            <img src="${client.user.displayAvatarURL()}" class="w-10 h-10 rounded-full">
+                            <img src="${
+                              client.user?.displayAvatarURL() ||
+                              'https://cdn.discordapp.com/embed/avatars/0.png'
+                            }" class="w-10 h-10 rounded-full">
                             <div class="flex-1 overflow-hidden">
                                 <div class="flex items-center gap-2 mb-1">
-                                    <span class="font-medium text-white text-sm">${
-                                      client.user.username
-                                    }</span>
+                                    <span class="font-medium text-white text-sm">${sanitize(
+                                      client.user?.username || 'Impulse'
+                                    )}</span>
                                     <span class="bg-[#5865F2] text-white text-[10px] px-1.5 py-0.5 rounded-[3px] font-bold uppercase">App</span>
                                     <span class="text-[#949ba4] text-[10px]">Today at ${new Date().toLocaleTimeString(
                                       [],
@@ -2520,14 +2539,14 @@ app.get('/snippets/new', (req, res) => {
                                 </div>
                                 
                                 <div id="preBorder" class="bg-[#2b2d31] border-l-[4px] border-[#FFAA00] rounded-[4px] p-3 mt-1 max-w-[432px] relative">
-                                    <img id="preThumb" src="" class="absolute top-3 right-3 w-20 h-20 rounded-md object-cover">
+                                    <img id="preThumb" src="" alt="" style="display:none" onerror="this.style.display='none'" class="float-right ml-3 mb-2 w-20 h-20 rounded-md object-cover">
                                     
                                     <div id="preTitle" class="text-white font-bold text-base mb-1"></div>
                                     <div id="preDesc" class="text-[#dbdee1] text-sm leading-[1.375rem] whitespace-pre-wrap"></div>
                                     
-                                    <img id="preImage" src="" class="mt-3 rounded-md w-full max-h-80 object-cover">
+                                    <img id="preImage" src="" alt="" style="display:none" onerror="this.style.display='none'" class="mt-3 rounded-md w-full max-h-80 object-cover clear-both">
                                     
-                                    <div id="preFooter" class="text-[#b5bac1] text-[10px] mt-2 font-medium"></div>
+                                    <div id="preFooter" class="text-[#b5bac1] text-[10px] mt-2 font-medium clear-both"></div>
                                 </div>
                             </div>
                         </div>
@@ -2557,17 +2576,15 @@ app.get('/snippets/new', (req, res) => {
                 thumb: document.getElementById('preThumb')
             };
 
-            // Simulated variable replacement for the dashboard preview
+            const previewUser = ${JSON.stringify(req.user.username || 'User')};
+
             function simulateVars(text) {
                 if (!text) return "";
+                const safeUser = previewUser.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
                 return text
                     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-                    .replace(/{user}/g, \`<span class="text-[#5865F2] font-medium">@${sanitize(
-                      req.user.username
-                    )}</span>\`)
-                    .replace(/{username}/g, \`<span class="text-[#5865F2] font-medium">${sanitize(
-                      req.user.username
-                    )}</span>\`)
+                    .replace(/{user}/g, '<span class="text-[#5865F2] font-medium">@' + safeUser + '</span>')
+                    .replace(/{username}/g, '<span class="text-[#5865F2] font-medium">' + safeUser + '</span>')
                     .replace(/{server}/g, '<strong>This Server</strong>')
                     .replace(/{channel}/g, '<span class="text-[#5865F2] font-medium">#this-channel</span>')
                     .replace(/{thread_author}/g, '<span class="text-[#5865F2] font-medium">@ThreadAuthor</span>')
@@ -2576,41 +2593,55 @@ app.get('/snippets/new', (req, res) => {
                     .replace(/{current_date}/g, '<span class="text-slate-300">Jan 1, 2026</span>')
                     .replace(/{member_count}/g, '<span class="text-slate-300">1,234</span>')
                     .replace(/{br}/g, '<br>')
-                    .replace(/\*\*\*(.*?)\*\*\*/g, '<strong><em>$1</em></strong>')
-                    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-                    .replace(/\*(.*?)\*/g, '<em>$1</em>')
+                    .replace(/\\*\\*\\*(.*?)\\*\\*\\*/g, '<strong><em>$1</em></strong>')
+                    .replace(/\\*\\*(.*?)\\*\\*/g, '<strong>$1</strong>')
+                    .replace(/\\*(.*?)\\*/g, '<em>$1</em>')
                     .replace(/__(.*?)__/g, '<u>$1</u>')
                     .replace(/~~(.*?)~~/g, '<s>$1</s>')
-                    .replace(/\`([^\`]+)\`/g, '<code class="bg-black/30 px-1 rounded text-[#f47067] text-xs font-mono">$1</code>')
-                    .replace(/\[(.*?)\]\((.*?)\)/g, '<a href="#" class="text-[#00a8fc] hover:underline">$1</a>');
+                    .replace(/\\x60([^\\x60]+)\\x60/g, '<code class="bg-black/30 px-1 rounded text-[#f47067] text-xs font-mono">$1</code>')
+                    .replace(/\\[(.*?)\\]\\((.*?)\\)/g, '<a href="#" class="text-[#00a8fc] hover:underline">$1</a>');
             }
 
             function updatePreview() {
-                // Handle Title and Title Link
-                const rawTitle = inputs.title.value;
-                if (inputs.url.value) {
-                    preview.title.innerHTML = \`<a href="#" class="text-[#00a8fc] hover:underline">\${simulateVars(rawTitle) || 'Untitled Link'}</a>\`;
+                const rawTitle = inputs.title ? inputs.title.value : '';
+                const rawUrl = inputs.url ? inputs.url.value.trim() : '';
+                if (rawUrl) {
+                    preview.title.innerHTML = '<a href="#" class="text-[#00a8fc] hover:underline">' + (simulateVars(rawTitle) || 'Untitled Link') + '</a>';
                 } else {
                     preview.title.innerHTML = simulateVars(rawTitle);
                 }
 
-                // Use innerHTML for description so our simulated variable spans work
-                preview.desc.innerHTML = simulateVars(inputs.desc.value);
-                preview.footer.innerHTML = simulateVars(inputs.footer.value);
-                
-                preview.border.style.borderColor = inputs.color.value;
-                preview.hex.innerText = inputs.color.value.toUpperCase();
-                
-                // Handle Images
-                preview.image.src = inputs.image.value;
-                preview.image.style.display = inputs.image.value ? 'block' : 'none';
-                
-                preview.thumb.src = inputs.thumb.value;
-                preview.thumb.style.display = inputs.thumb.value ? 'block' : 'none';
+                preview.desc.innerHTML = simulateVars(inputs.desc ? inputs.desc.value : '');
+                preview.footer.innerHTML = simulateVars(inputs.footer ? inputs.footer.value : '');
+
+                if (inputs.color && preview.border) {
+                    preview.border.style.borderLeftColor = inputs.color.value;
+                }
+                if (inputs.color && preview.hex) {
+                    preview.hex.innerText = inputs.color.value.toUpperCase();
+                }
+
+                const imgVal = inputs.image ? inputs.image.value.trim() : '';
+                if (/^https?:\\/\\//i.test(imgVal)) {
+                    preview.image.src = imgVal;
+                    preview.image.style.display = 'block';
+                } else {
+                    preview.image.removeAttribute('src');
+                    preview.image.style.display = 'none';
+                }
+
+                const thumbVal = inputs.thumb ? inputs.thumb.value.trim() : '';
+                if (/^https?:\\/\\//i.test(thumbVal)) {
+                    preview.thumb.src = thumbVal;
+                    preview.thumb.style.display = 'block';
+                } else {
+                    preview.thumb.removeAttribute('src');
+                    preview.thumb.style.display = 'none';
+                }
             }
 
             Object.values(inputs).forEach(input => {
-                input.addEventListener('input', updatePreview);
+                if (input) input.addEventListener('input', updatePreview);
             });
             updatePreview();
         </script>
@@ -2805,14 +2836,17 @@ app.get('/snippets/edit/:id', async (req, res) => {
 
                 <div class="sticky top-6">
                     <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-4 block text-center">Live Preview</label>
-                    <div class="bg-[#313338] p-4 rounded-sm shadow-2xl font-['gg_sans',_sans-serif]">
+                    <div class="bg-[#313338] p-4 rounded-xl border border-slate-800 shadow-2xl font-['gg_sans',_sans-serif]">
                         <div class="flex items-start gap-4">
-                            <img src="${client.user.displayAvatarURL()}" class="w-10 h-10 rounded-full">
+                            <img src="${
+                              client.user?.displayAvatarURL() ||
+                              'https://cdn.discordapp.com/embed/avatars/0.png'
+                            }" class="w-10 h-10 rounded-full">
                             <div class="flex-1 overflow-hidden">
                                 <div class="flex items-center gap-2 mb-1">
-                                    <span class="font-medium text-white text-sm">${
-                                      client.user.username
-                                    }</span>
+                                    <span class="font-medium text-white text-sm">${sanitize(
+                                      client.user?.username || 'Impulse'
+                                    )}</span>
                                     <span class="bg-[#5865F2] text-white text-[10px] px-1.5 py-0.5 rounded-[3px] font-bold uppercase">App</span>
                                     <span class="text-[#949ba4] text-[10px]">Today at ${new Date().toLocaleTimeString(
                                       [],
@@ -2821,11 +2855,11 @@ app.get('/snippets/edit/:id', async (req, res) => {
                                 </div>
                                 
                                 <div id="preBorder" class="bg-[#2b2d31] border-l-[4px] border-[#FFAA00] rounded-[4px] p-3 mt-1 max-w-[432px] relative">
-                                    <img id="preThumb" src="" class="absolute top-3 right-3 w-20 h-20 rounded-md object-cover">
+                                    <img id="preThumb" src="" alt="" style="display:none" onerror="this.style.display='none'" class="float-right ml-3 mb-2 w-20 h-20 rounded-md object-cover">
                                     <div id="preTitle" class="text-white font-bold text-base mb-1"></div>
                                     <div id="preDesc" class="text-[#dbdee1] text-sm leading-[1.375rem] whitespace-pre-wrap"></div>
-                                    <img id="preImage" src="" class="mt-3 rounded-md w-full max-h-80 object-cover">
-                                    <div id="preFooter" class="text-[#b5bac1] text-[10px] mt-2 font-medium"></div>
+                                    <img id="preImage" src="" alt="" style="display:none" onerror="this.style.display='none'" class="mt-3 rounded-md w-full max-h-80 object-cover clear-both">
+                                    <div id="preFooter" class="text-[#b5bac1] text-[10px] mt-2 font-medium clear-both"></div>
                                 </div>
                             </div>
                         </div>
@@ -2867,32 +2901,46 @@ app.get('/snippets/edit/:id', async (req, res) => {
             .replace(/{current_date}/g, '<span class="text-slate-300">Jan 1, 2026</span>')
             .replace(/{member_count}/g, '<span class="text-slate-300">1,234</span>')
             .replace(/{br}/g, '<br>')
-            .replace(/\*\*\*(.*?)\*\*\*/g, '<strong><em>$1</em></strong>')
-            .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-            .replace(/\*(.*?)\*/g, '<em>$1</em>')
+            .replace(/\\*\\*\\*(.*?)\\*\\*\\*/g, '<strong><em>$1</em></strong>')
+            .replace(/\\*\\*(.*?)\\*\\*/g, '<strong>$1</strong>')
+            .replace(/\\*(.*?)\\*/g, '<em>$1</em>')
             .replace(/__(.*?)__/g, '<u>$1</u>')
             .replace(/~~(.*?)~~/g, '<s>$1</s>')
-            .replace(/\`([^\`]+)\`/g, '<code class="bg-black/30 px-1 rounded text-[#f47067] text-xs font-mono">$1</code>')
-            .replace(/\[(.*?)\]\((.*?)\)/g, '<a href="#" class="text-[#00a8fc] hover:underline">$1</a>');
+            .replace(/\\x60([^\\x60]+)\\x60/g, '<code class="bg-black/30 px-1 rounded text-[#f47067] text-xs font-mono">$1</code>')
+            .replace(/\\[(.*?)\\]\\((.*?)\\)/g, '<a href="#" class="text-[#00a8fc] hover:underline">$1</a>');
     }
 
     function update() {
-        const rawTitle = inputs.title.value;
-        if (inputs.url && inputs.url.value) {
-            // Note the escaped backticks below
-            preview.title.innerHTML = \`<a href="#" class="text-[#00a8fc] hover:underline">\${simulateVars(rawTitle) || 'Untitled Link'}</a>\`;
+        const rawTitle = inputs.title ? inputs.title.value : '';
+        const rawUrl = inputs.url ? inputs.url.value.trim() : '';
+        if (rawUrl) {
+            preview.title.innerHTML = '<a href="#" class="text-[#00a8fc] hover:underline">' + (simulateVars(rawTitle) || 'Untitled Link') + '</a>';
         } else {
             preview.title.innerHTML = simulateVars(rawTitle);
         }
-        preview.desc.innerHTML = simulateVars(inputs.desc.value);
-        preview.footer.innerHTML = simulateVars(inputs.footer.value);
-        if (inputs.color) preview.border.style.borderLeftColor = inputs.color.value;
-        preview.image.src = inputs.image.value;
-        preview.image.style.display = inputs.image.value ? 'block' : 'none';
-        preview.thumb.src = inputs.thumb.value;
-        preview.thumb.style.display = inputs.thumb.value ? 'block' : 'none';
+        preview.desc.innerHTML = simulateVars(inputs.desc ? inputs.desc.value : '');
+        preview.footer.innerHTML = simulateVars(inputs.footer ? inputs.footer.value : '');
+        if (inputs.color && preview.border) {
+            preview.border.style.borderLeftColor = inputs.color.value;
+        }
+        const imgVal = inputs.image ? inputs.image.value.trim() : '';
+        if (/^https?:\\/\\//i.test(imgVal)) {
+            preview.image.src = imgVal;
+            preview.image.style.display = 'block';
+        } else {
+            preview.image.removeAttribute('src');
+            preview.image.style.display = 'none';
+        }
+        const thumbVal = inputs.thumb ? inputs.thumb.value.trim() : '';
+        if (/^https?:\\/\\//i.test(thumbVal)) {
+            preview.thumb.src = thumbVal;
+            preview.thumb.style.display = 'block';
+        } else {
+            preview.thumb.removeAttribute('src');
+            preview.thumb.style.display = 'none';
+        }
     }
-    Object.values(inputs).forEach(i => i.addEventListener('input', update));
+    Object.values(inputs).forEach(i => { if (i) i.addEventListener('input', update); });
     update();
 </script>
     </body>
