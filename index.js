@@ -3095,31 +3095,43 @@ app.get('/fun', async (req, res) => {
                     : `
                 <div class="grid gap-4">
                     ${triggers
-                      .map(
-                        t => `
+                      .map(t => {
+                        const isCustomEmojiId = /^\d{17,20}$/.test(
+                          t.reaction_id
+                        )
+                        const emojiDisplay = isCustomEmojiId
+                          ? `<img src="https://cdn.discordapp.com/emojis/${t.reaction_id}.webp?size=48" alt="${sanitize(t.reaction_id)}" class="w-7 h-7 object-contain">`
+                          : sanitize(t.reaction_id)
+                        const targetName = sanitize(
+                          resolveUserName(t.target_user_id)
+                        )
+                        return `
                         <div class="bg-slate-900/40 p-5 rounded-xl border border-slate-800 flex items-center justify-between">
                             <div class="flex items-center gap-4">
                                 <div class="w-12 h-12 bg-[#FFAA00]/10 rounded-xl flex items-center justify-center text-2xl border border-[#FFAA00]/20">
-                                    ${sanitize(t.reaction_id)}
+                                    ${emojiDisplay}
                                 </div>
                                 <div>
-                                    <p class="text-white font-bold text-sm">Target: <span class="text-[#FFAA00] mono"><@${
-                                      t.target_user_id
-                                    }></span></p>
+                                    <p class="text-white font-bold text-sm">Target: <span class="text-[#FFAA00] mono">@${targetName}</span></p>
                                     <p class="text-[10px] text-slate-400 uppercase font-bold mt-0.5">Threshold: ${
                                       t.trigger_count
-                                    } reactions</p>
+                                    } reaction${t.trigger_count === 1 ? '' : 's'}</p>
                                     <p class="text-xs text-slate-500 mt-1">Reply: <span class="text-slate-300 italic">"${sanitize(
                                       t.response_text
                                     )}"</span></p>
                                 </div>
                             </div>
                             <div class="flex items-center gap-4">
-                                <span class="text-[9px] px-2 py-1 rounded border font-black uppercase ${
-                                  t.enabled
-                                    ? 'text-emerald-400 border-emerald-500/20 bg-emerald-500/10'
-                                    : 'text-rose-400 border-rose-500/20 bg-rose-500/10'
-                                }">${t.enabled ? 'Enabled' : 'Disabled'}</span>
+                                <form method="POST" action="/fun/toggle-trigger/${
+                                  t.id
+                                }?guild=${selectedGuildId}" class="m-0">
+                                    ${csrfInput(req)}
+                                    <button type="submit" class="text-[9px] px-2.5 py-1 rounded border font-black uppercase cursor-pointer transition ${
+                                      t.enabled
+                                        ? 'text-emerald-400 border-emerald-500/20 bg-emerald-500/10 hover:bg-emerald-500/20'
+                                        : 'text-rose-400 border-rose-500/20 bg-rose-500/10 hover:bg-rose-500/20'
+                                    }">${t.enabled ? 'Enabled' : 'Disabled'}</button>
+                                </form>
                                 <form method="POST" action="/fun/delete/${
                                   t.id
                                 }?guild=${selectedGuildId}" onsubmit="return confirm('Delete this trigger?')" class="m-0">
@@ -3129,7 +3141,7 @@ app.get('/fun', async (req, res) => {
                             </div>
                         </div>
                     `
-                      )
+                      })
                       .join('')}
                 </div>`
                 }
@@ -3150,6 +3162,34 @@ app.post('/fun/toggle', async (req, res) => {
     'UPDATE guild_settings SET fun_features_enabled = CASE WHEN fun_features_enabled = 1 THEN 0 ELSE 1 END WHERE guild_id = ?'
   ).run(guildId)
   res.redirect(`/fun?guild=${guildId}`)
+})
+
+app.post('/fun/toggle-trigger/:id', async (req, res) => {
+  if (!req.isAuthenticated()) return res.redirect('/auth/discord')
+
+  const trigger = db
+    .prepare('SELECT * FROM reaction_triggers WHERE id = ?')
+    .get(req.params.id)
+  if (!trigger) return res.redirect('/fun')
+
+  const managedGuilds = await getManagedGuilds(req.user.id)
+  if (!managedGuilds.includes(trigger.guild_id)) {
+    return res
+      .status(403)
+      .send(
+        getErrorPage(
+          'Access Denied',
+          "You don't have permission to modify this trigger."
+        )
+      )
+  }
+
+  db.prepare(
+    'UPDATE reaction_triggers SET enabled = CASE WHEN enabled = 1 THEN 0 ELSE 1 END WHERE id = ?'
+  ).run(req.params.id)
+
+  const redirectGuild = req.query.guild || trigger.guild_id
+  res.redirect(`/fun?guild=${redirectGuild}`)
 })
 
 app.post('/fun/delete/:id', async (req, res) => {
@@ -5473,25 +5513,27 @@ client.on('messageReactionAdd', async (reaction, user) => {
 
 // Reaction Trigger handler LColor
 client.on('messageReactionAdd', async (reaction, user) => {
+  if (user.bot) return
   if (reaction.partial) await reaction.fetch().catch(() => null)
 
   const { message, emoji } = reaction
-  if (!message.guildId) return
+  if (!message?.guildId || !message?.author) return
 
   const settings = getSettings(message.guildId)
   if (!settings?.fun_features_enabled) return
 
   const emojiId = emoji.id || emoji.name // Works for custom and standard emojis
+  const emojiName = emoji.name
   const authorId = message.author.id
 
   const triggers = db
     .prepare(
       `
         SELECT * FROM reaction_triggers 
-        WHERE guild_id = ? AND target_user_id = ? AND reaction_id = ? AND enabled = 1
+        WHERE guild_id = ? AND target_user_id = ? AND (reaction_id = ? OR reaction_id = ?) AND enabled = 1
     `
     )
-    .all(message.guildId, authorId, emojiId)
+    .all(message.guildId, authorId, emojiId, emojiName)
 
   for (const trigger of triggers) {
     if (reaction.count >= trigger.trigger_count) {
@@ -5506,7 +5548,7 @@ client.on('messageReactionAdd', async (reaction, user) => {
         db.prepare(
           `INSERT INTO triggered_messages (message_id, trigger_id) VALUES (?, ?)`
         ).run(message.id, trigger.id)
-        await message.reply(trigger.response_text)
+        await message.reply(trigger.response_text).catch(() => null)
       }
     }
   }
@@ -6244,8 +6286,17 @@ client.on('interactionCreate', async interaction => {
 
     const targetUser = interaction.options.getUser('user')
     const count = interaction.options.getInteger('count')
-    const reaction = interaction.options.getString('reaction')
+    const rawReaction = interaction.options.getString('reaction').trim()
+    const customEmojiMatch = rawReaction.match(/^<a?:[^:]+:(\d+)>$/)
+    const reaction = customEmojiMatch ? customEmojiMatch[1] : rawReaction
     const text = interaction.options.getString('message')
+
+    if (count < 1) {
+      return interaction.reply({
+        content: '❌ Reaction count must be at least 1.',
+        ephemeral: true
+      })
+    }
 
     db.prepare(
       `INSERT INTO reaction_triggers (guild_id, target_user_id, reaction_id, trigger_count, response_text) VALUES (?, ?, ?, ?, ?)`
