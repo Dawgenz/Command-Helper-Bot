@@ -30,6 +30,7 @@ const commands = [
     new SlashCommandBuilder()
         .setName('reactmessage')
         .setDescription('Set a reaction trigger that auto-replies on a user\'s message')
+        .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
         .addUserOption(option => option.setName('user').setDescription('The user to target').setRequired(true))
         .addIntegerOption(option => option.setName('count').setDescription('Number of reactions required to trigger').setRequired(true))
         .addStringOption(option => option.setName('reaction').setDescription('The emoji to watch for (name or ID)').setRequired(true))

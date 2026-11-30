@@ -62,7 +62,9 @@ const session = require('express-session')
 const SQLiteStore = require('connect-sqlite3')(session)
 
 const db = new Database('database.db')
+db.pragma('journal_mode = WAL')
 const app = express()
+app.set('trust proxy', 1)
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -309,6 +311,13 @@ try {
   /* exists */
 }
 
+db.prepare(
+  'CREATE INDEX IF NOT EXISTS idx_audit_logs_guild_time ON audit_logs(guild_id, timestamp)'
+).run()
+db.prepare(
+  'CREATE INDEX IF NOT EXISTS idx_thread_tracking_guild ON thread_tracking(guild_id)'
+).run()
+
 // --- HELPERS ---
 const getSettings = guildId =>
   db.prepare('SELECT * FROM guild_settings WHERE guild_id = ?').get(guildId)
@@ -480,8 +489,11 @@ async function logToDiscord (
 }
 
 function hasHelperRole (member, settings) {
-  if (!settings.helper_role_id) return false
-  const roleIDs = settings.helper_role_id.split(',').map(id => id.trim())
+  if (!settings || !settings.helper_role_id) return false
+  const roleIDs = settings.helper_role_id
+    .split(',')
+    .map(id => id.trim())
+    .filter(Boolean)
   return member.roles.cache.some(role => roleIDs.includes(role.id))
 }
 
@@ -767,7 +779,7 @@ passport.use(
 
 app.use(
   session({
-    store: new SQLiteStore({ db: 'database.db', table: 'sessions', dir: './' }),
+    store: new SQLiteStore({ db: 'sessions.db', table: 'sessions', dir: './' }),
     secret: process.env.SESSION_SECRET || 'keyboard cat',
     resave: false,
     saveUninitialized: false,
@@ -782,6 +794,41 @@ app.use(
 
 app.use(passport.initialize())
 app.use(cookieParser())
+
+const crypto = require('crypto')
+function getCsrfToken (req) {
+  if (!req.session) return ''
+  if (!req.session.csrfToken) {
+    req.session.csrfToken = crypto.randomBytes(32).toString('hex')
+  }
+  return req.session.csrfToken
+}
+function csrfInput (req) {
+  return `<input type="hidden" name="_csrf" value="${getCsrfToken(req)}">`
+}
+function verifyCsrf (req, res, next) {
+  if (req.method !== 'POST') return next()
+  const sessionToken = req.session?.csrfToken
+  const bodyToken = req.body?._csrf
+  if (
+    !sessionToken ||
+    !bodyToken ||
+    typeof bodyToken !== 'string' ||
+    sessionToken.length !== bodyToken.length ||
+    !crypto.timingSafeEqual(Buffer.from(sessionToken), Buffer.from(bodyToken))
+  ) {
+    return res
+      .status(403)
+      .send(
+        getErrorPage(
+          'Invalid Request',
+          'Your session token expired or failed CSRF verification. Please go back, refresh the page, and try again.',
+          '403'
+        )
+      )
+  }
+  next()
+}
 
 const rateLimit = require('express-rate-limit')
 app.use(
@@ -804,6 +851,7 @@ app.use(
 app.use(express.json({ limit: '50kb' }))
 app.use(express.urlencoded({ extended: true, limit: '50kb' }))
 app.use(passport.session())
+app.use(verifyCsrf)
 
 const adminSessions = new Map()
 function getAdminSession (req) {
@@ -928,19 +976,24 @@ const getActionColor = action => {
   return colors[action] || 'bg-slate-800 text-slate-400 border-slate-700'
 }
 
-function getManagedGuilds (userId) {
-  return client.guilds.cache
-    .filter(guild => {
-      const member = guild.members.cache.get(userId)
-      if (!member) return false
-
+async function getManagedGuilds (userId) {
+  const guilds = [...client.guilds.cache.values()]
+  const results = await Promise.all(
+    guilds.map(async guild => {
       const settings = getSettings(guild.id)
+      if (!settings) return null
+      const member =
+        guild.members.cache.get(userId) ||
+        (await guild.members.fetch(userId).catch(() => null))
+      if (!member) return null
+
       const isHandler = hasHelperRole(member, settings)
       const isAdmin = member.permissions.has(PermissionFlagsBits.Administrator)
 
-      return isHandler || isAdmin
+      return isHandler || isAdmin ? guild.id : null
     })
-    .map(guild => guild.id)
+  )
+  return results.filter(Boolean)
 }
 
 app.get('/', async (req, res) => {
@@ -1270,12 +1323,12 @@ app.get('/', async (req, res) => {
                                 </span>
                             </div>
                             <div class="flex-1 min-w-0">
-                                <p class="text-xs text-slate-300 truncate font-medium">${
+                                <p class="text-xs text-slate-300 truncate font-medium">${sanitize(
                                   l.details
-                                }</p>
+                                )}</p>
                             </div>
                             <div class="text-[9px] font-black text-slate-600 uppercase tracking-widest shrink-0 w-24 text-right">
-                                ${l.guild_name || 'System'}
+                                ${sanitize(l.guild_name || 'System')}
                             </div>
                         </div>
                     `
@@ -1447,7 +1500,7 @@ app.get('/logs', async (req, res) => {
   const filterGuilds = [].concat(req.query.guild || [])
   const filterUsers = [].concat(req.query.user || [])
 
-  const managedGuildIds = getManagedGuilds(req.user.id)
+  const managedGuildIds = await getManagedGuilds(req.user.id)
 
   if (managedGuildIds.length === 0) {
     return res.send(
@@ -1785,14 +1838,14 @@ app.get('/logs', async (req, res) => {
                                     </td>
                                     <td class="p-4">
                                         <span class="text-[10px] font-black text-[#FFAA00] uppercase bg-[#FFAA00]/5 px-2 py-1 rounded border border-[#FFAA00]/10">
-                                            ${l.displayName}
+                                            ${sanitize(l.displayName)}
                                         </span>
                                     </td>
                                     <td class="p-4">
                                         <span class="px-2 py-1 rounded border text-[9px] font-bold uppercase ${
                                           l.actionStyle
                                         }">
-                                            ${l.action}
+                                            ${sanitize(l.action)}
                                         </span>
                                     </td>
                                     <td class="p-4">
@@ -1803,7 +1856,7 @@ app.get('/logs', async (req, res) => {
                                                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
                                                 </svg>
-                                                <span class="truncate max-w-[120px]" title="${l.readableContext}">${l.readableContext}</span>
+                                                <span class="truncate max-w-[120px]" title="${sanitize(l.readableContext)}">${sanitize(l.readableContext)}</span>
                                             </a>
                                         `
                                             : '<span class="text-xs text-slate-600">—</span>'
@@ -1816,26 +1869,26 @@ app.get('/logs', async (req, res) => {
                                               'https://cdn.discordapp.com/embed/avatars/0.png'
                                             }" 
                                                  class="w-6 h-6 rounded-full border border-slate-700">
-                                            <span class="text-xs font-bold text-slate-300">${
+                                            <span class="text-xs font-bold text-slate-300">${sanitize(
                                               l.user_name || 'SYSTEM'
-                                            }</span>
+                                            )}</span>
                                         </div>
                                     </td>
                                     <td class="p-4">
                                         <details class="group">
                                             <summary class="list-none flex items-center justify-between hover:text-white transition-all cursor-pointer text-xs text-slate-400">
-                                                <span class="truncate max-w-md">${
+                                                <span class="truncate max-w-md">${sanitize(
                                                   l.details
-                                                }</span>
+                                                )}</span>
                                                 <svg class="w-3 h-3 text-slate-600 group-open:rotate-180 transition-transform shrink-0 ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                                                 </svg>
                                             </summary>
                                             <div class="mt-3 p-3 bg-black/40 rounded-lg border border-slate-800 font-mono text-[10px] text-blue-400">
-                                                <span class="text-slate-600 mr-2">>_</span>${
+                                                <span class="text-slate-600 mr-2">>_</span>${sanitize(
                                                   l.command_used ||
-                                                  'N/A (Automated Event)'
-                                                }
+                                                    'N/A (Automated Event)'
+                                                )}
                                             </div>
                                         </details>
                                     </td>
@@ -2230,21 +2283,8 @@ app.get('/invite', (req, res) => {
 app.get('/snippets', async (req, res) => {
   if (!req.isAuthenticated()) return res.redirect('/auth/discord')
 
-  // 1. Get IDs of guilds where the user has permission
-  const allowedGuildIds = db
-    .prepare(`SELECT guild_id FROM guild_settings`)
-    .all()
-    .map(g => g.guild_id)
-    .filter(gid => {
-      const guild = client.guilds.cache.get(gid)
-      if (!guild) return false
-      const member = guild.members.cache.get(req.user.id)
-      return (
-        member &&
-        (member.permissions.has(PermissionFlagsBits.Administrator) ||
-          hasHelperRole(member, getSettings(gid)))
-      )
-    })
+  // 1. Get IDs of guilds where the user has permission (using async fetch)
+  const allowedGuildIds = await getManagedGuilds(req.user.id)
 
   // Handle case where user has no access to any servers
   if (allowedGuildIds.length === 0) {
@@ -2295,31 +2335,37 @@ app.get('/snippets', async (req, res) => {
                                 <p class="font-bold text-white">${sanitize(
                                   s.name
                                 )}</p>
-                                <span class="text-[9px] bg-slate-800 px-2 py-0.5 rounded text-slate-500">${
+                                <span class="text-[9px] bg-slate-800 px-2 py-0.5 rounded text-slate-500">${sanitize(
                                   guild ? guild.name : 'Unknown Server'
-                                }</span>
+                                )}</span>
                             </div>
-                            <p class="text-[10px] text-slate-500">ID: ${
+                            <p class="text-[10px] text-slate-500">ID: ${sanitize(
                               s.created_by
-                            }</p>
-                            <p class="text-xs text-slate-400">${
+                            )}</p>
+                            <p class="text-xs text-slate-400">${sanitize(
                               s.title || 'No title'
-                            }</p>
+                            )}</p>
                         </div>
                         <div class="flex items-center gap-3">
-                            <a href="/snippets/toggle/${
+                            <form method="POST" action="/snippets/toggle/${
                               s.id
-                            }" class="text-[9px] uppercase font-black ${
-                      s.enabled ? 'text-emerald-400' : 'text-rose-500'
-                    } hover:underline">
-                                ${s.enabled ? 'Enabled' : 'Disabled'}
-                            </a>
+                            }" class="inline m-0">
+                                ${csrfInput(req)}
+                                <button type="submit" class="text-[9px] uppercase font-black ${
+                                  s.enabled ? 'text-emerald-400' : 'text-rose-500'
+                                } hover:underline bg-transparent border-0 cursor-pointer p-0">
+                                    ${s.enabled ? 'Enabled' : 'Disabled'}
+                                </button>
+                            </form>
                             <a href="/snippets/edit/${
                               s.id
                             }" class="text-xs text-sky-400 hover:underline">Edit</a>
-                            <a href="/snippets/delete/${
+                            <form method="POST" action="/snippets/delete/${
                               s.id
-                            }" class="text-xs text-rose-500 hover:underline" onclick="return confirm('Delete this snippet?')">Delete</a>
+                            }" class="inline m-0" onsubmit="return confirm('Delete this snippet?')">
+                                ${csrfInput(req)}
+                                <button type="submit" class="text-xs text-rose-500 hover:underline bg-transparent border-0 cursor-pointer p-0">Delete</button>
+                            </form>
                         </div>
                     </div>
                 `
@@ -2371,6 +2417,7 @@ app.get('/snippets/new', (req, res) => {
 
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-12">
                 <form id="snippetForm" method="POST" action="/snippets/new" class="space-y-4">
+                    ${csrfInput(req)}
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div class="bg-slate-900/50 p-4 rounded-xl border border-slate-800">
                             <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2 block">Target Server</label>
@@ -2379,7 +2426,7 @@ app.get('/snippets/new', (req, res) => {
                                 ${guilds
                                   .map(
                                     g =>
-                                      `<option value="${g.guild_id}">${g.guild_name}</option>`
+                                      `<option value="${g.guild_id}">${sanitize(g.guild_name)}</option>`
                                   )
                                   .join('')}
                             </select>
@@ -2709,39 +2756,46 @@ app.get('/snippets/edit/:id', async (req, res) => {
             <form id="editForm" method="POST" action="/snippets/edit/${
               snippet.id
             }" class="grid grid-cols-1 lg:grid-cols-2 gap-12">
+                ${csrfInput(req)}
                 <div class="space-y-6">
                     <div class="bg-slate-900/50 p-4 rounded-xl border border-slate-800">
                         <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2 block">Trigger Name (Command)</label>
-                        <input name="name" value="${
+                        <input name="name" value="${sanitize(
                           snippet.name
-                        }" required class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs font-bold text-white focus:border-[#FFAA00] outline-none">
+                        )}" required class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs font-bold text-white focus:border-[#FFAA00] outline-none">
                     </div>
 
                     <div class="bg-slate-900/50 p-6 rounded-xl border border-slate-800 space-y-4">
                         <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest block">Embed Content</label>
-                        <input id="inTitle" name="title" value="${
+                        <input id="inTitle" name="title" value="${sanitize(
                           snippet.title || ''
-                        }" placeholder="Embed Title" class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white focus:border-[#FFAA00] outline-none">
-                        <input id="inUrl" name="url" value="${
+                        )}" placeholder="Embed Title" class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white focus:border-[#FFAA00] outline-none">
+                        <input id="inUrl" name="url" value="${sanitize(
                           snippet.url || ''
-                        }" placeholder="Title Link (URL)" class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white focus:border-[#FFAA00] outline-none">
-                        <textarea id="inDesc" name="description" placeholder="Description" class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white h-48 focus:border-[#FFAA00] outline-none resize-none">${
+                        )}" placeholder="Title Link (URL)" class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white focus:border-[#FFAA00] outline-none">
+                        <textarea id="inDesc" name="description" placeholder="Description" class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white h-48 focus:border-[#FFAA00] outline-none resize-none">${sanitize(
                           snippet.description || ''
-                        }</textarea>
+                        )}</textarea>
+                        <div class="flex items-center gap-3">
+                            <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest">Embed Color</label>
+                            <input id="inColor" type="color" name="color" value="${sanitize(
+                              snippet.color || '#FFAA00'
+                            )}" class="h-9 w-16 bg-slate-950 p-1 rounded-lg border border-slate-800 cursor-pointer">
+                        </div>
                     </div>
 
                     <div class="bg-slate-900/50 p-6 rounded-xl border border-slate-800 space-y-4">
                         <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest block">Assets & Footer</label>
-                        <input id="inFooter" name="footer" value="${
+                        <input id="inFooter" name="footer" value="${sanitize(
                           snippet.footer || ''
-                        }" placeholder="Footer Text" class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white focus:border-[#FFAA00] outline-none">
+                        )}" placeholder="Footer Text" class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white focus:border-[#FFAA00] outline-none">
                         <div class="grid grid-cols-2 gap-4">
-                            <input id="inImage" name="image_url" value="${
+                            <input id="inImage" name="image_url" value="${sanitize(
                               snippet.image_url || ''
-                            }" placeholder="Main Image URL" class="bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white">
-                            <input id="inThumb" name="thumbnail_url" value="${
+                            )}" placeholder="Main Image URL" class="bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white">
+                            <input id="inThumb" name="thumbnail_url" value="${sanitize(
                               snippet.thumbnail_url || ''
-                            }" placeholder="Thumbnail URL" class="bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white">
+                            )}" placeholder="Thumbnail URL" class="bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs text-white">
                         </div>
                     </div>
 
@@ -2785,6 +2839,7 @@ app.get('/snippets/edit/:id', async (req, res) => {
         title: document.getElementById('inTitle'),
         desc: document.getElementById('inDesc'),
         footer: document.getElementById('inFooter'),
+        color: document.getElementById('inColor'),
         url: document.getElementById('inUrl'),
         image: document.getElementById('inImage'),
         thumb: document.getElementById('inThumb')
@@ -2831,6 +2886,7 @@ app.get('/snippets/edit/:id', async (req, res) => {
         }
         preview.desc.innerHTML = simulateVars(inputs.desc.value);
         preview.footer.innerHTML = simulateVars(inputs.footer.value);
+        if (inputs.color) preview.border.style.borderLeftColor = inputs.color.value;
         preview.image.src = inputs.image.value;
         preview.image.style.display = inputs.image.value ? 'block' : 'none';
         preview.thumb.src = inputs.thumb.value;
@@ -2911,7 +2967,7 @@ app.post('/snippets/edit/:id', async (req, res) => {
   }
 })
 
-app.get('/snippets/delete/:id', async (req, res) => {
+app.post('/snippets/delete/:id', async (req, res) => {
   if (!req.isAuthenticated()) return res.redirect('/auth/discord')
 
   const snippet = db
@@ -2946,7 +3002,7 @@ app.get('/snippets/delete/:id', async (req, res) => {
   res.redirect('/snippets')
 })
 
-app.get('/snippets/toggle/:id', async (req, res) => {
+app.post('/snippets/toggle/:id', async (req, res) => {
   if (!req.isAuthenticated()) return res.redirect('/auth/discord')
   const snippet = db
     .prepare(`SELECT * FROM snippets WHERE id = ?`)
@@ -2966,7 +3022,7 @@ app.get('/snippets/toggle/:id', async (req, res) => {
 app.get('/fun', async (req, res) => {
   if (!req.isAuthenticated()) return res.redirect('/auth/discord')
 
-  const managedGuilds = getManagedGuilds(req.user.id)
+  const managedGuilds = await getManagedGuilds(req.user.id)
   if (managedGuilds.length === 0)
     return res.send(getErrorPage('No Access', 'Admin/Helper role required.'))
 
@@ -3004,25 +3060,28 @@ app.get('/fun', async (req, res) => {
                                 g =>
                                   `<option value="${g.id}" ${
                                     g.id === selectedGuildId ? 'selected' : ''
-                                  }>${g.name}</option>`
+                                  }>${sanitize(g.name)}</option>`
                               )
                               .join('')}
                         </select>`
-                            : `<span class="text-[10px] font-black text-slate-500 uppercase">${
+                            : `<span class="text-[10px] font-black text-slate-500 uppercase">${sanitize(
                                 guildNames[0]?.name || 'Server'
-                              }</span>`
+                              )}</span>`
                         }
-                        <a href="/fun/toggle?guild=${selectedGuildId}" class="flex items-center gap-3 bg-slate-900/50 px-4 py-2 rounded-2xl border border-slate-800 cursor-pointer hover:border-[#FFAA00]/30 transition">
-                            <span class="text-[10px] font-black uppercase tracking-widest ${
-                              funEnabled ? 'text-emerald-400' : 'text-rose-500'
-                            }">
-                                ${
-                                  funEnabled
-                                    ? '● System Active'
-                                    : '○ System Offline'
-                                }
-                            </span>
-                        </a>
+                        <form method="POST" action="/fun/toggle?guild=${selectedGuildId}" class="m-0">
+                            ${csrfInput(req)}
+                            <button type="submit" class="flex items-center gap-3 bg-slate-900/50 px-4 py-2 rounded-2xl border border-slate-800 cursor-pointer hover:border-[#FFAA00]/30 transition">
+                                <span class="text-[10px] font-black uppercase tracking-widest ${
+                                  funEnabled ? 'text-emerald-400' : 'text-rose-500'
+                                }">
+                                    ${
+                                      funEnabled
+                                        ? '● System Active'
+                                        : '○ System Offline'
+                                    }
+                                </span>
+                            </button>
+                        </form>
                     </div>
                 </div>
 
@@ -3041,7 +3100,7 @@ app.get('/fun', async (req, res) => {
                         <div class="bg-slate-900/40 p-5 rounded-xl border border-slate-800 flex items-center justify-between">
                             <div class="flex items-center gap-4">
                                 <div class="w-12 h-12 bg-[#FFAA00]/10 rounded-xl flex items-center justify-center text-2xl border border-[#FFAA00]/20">
-                                    ${t.reaction_id}
+                                    ${sanitize(t.reaction_id)}
                                 </div>
                                 <div>
                                     <p class="text-white font-bold text-sm">Target: <span class="text-[#FFAA00] mono"><@${
@@ -3050,9 +3109,9 @@ app.get('/fun', async (req, res) => {
                                     <p class="text-[10px] text-slate-400 uppercase font-bold mt-0.5">Threshold: ${
                                       t.trigger_count
                                     } reactions</p>
-                                    <p class="text-xs text-slate-500 mt-1">Reply: <span class="text-slate-300 italic">"${
+                                    <p class="text-xs text-slate-500 mt-1">Reply: <span class="text-slate-300 italic">"${sanitize(
                                       t.response_text
-                                    }"</span></p>
+                                    )}"</span></p>
                                 </div>
                             </div>
                             <div class="flex items-center gap-4">
@@ -3061,11 +3120,12 @@ app.get('/fun', async (req, res) => {
                                     ? 'text-emerald-400 border-emerald-500/20 bg-emerald-500/10'
                                     : 'text-rose-400 border-rose-500/20 bg-rose-500/10'
                                 }">${t.enabled ? 'Enabled' : 'Disabled'}</span>
-                                <a href="/fun/delete/${
+                                <form method="POST" action="/fun/delete/${
                                   t.id
-                                }?guild=${selectedGuildId}" 
-                                   onclick="return confirm('Delete this trigger?')"
-                                   class="text-rose-500 hover:text-rose-400 text-[10px] font-black uppercase tracking-widest transition">Delete</a>
+                                }?guild=${selectedGuildId}" onsubmit="return confirm('Delete this trigger?')" class="m-0">
+                                    ${csrfInput(req)}
+                                    <button type="submit" class="text-rose-500 hover:text-rose-400 text-[10px] font-black uppercase tracking-widest transition bg-transparent border-0 cursor-pointer p-0">Delete</button>
+                                </form>
                             </div>
                         </div>
                     `
@@ -3079,17 +3139,46 @@ app.get('/fun', async (req, res) => {
     `)
 })
 
-app.get('/fun/toggle', (req, res) => {
+app.post('/fun/toggle', async (req, res) => {
   if (!req.isAuthenticated()) return res.redirect('/auth/discord')
   const guildId = req.query.guild
   if (!guildId) return res.redirect('/fun')
-  const managedGuilds = getManagedGuilds(req.user.id)
+  const managedGuilds = await getManagedGuilds(req.user.id)
   if (!managedGuilds.includes(guildId))
     return res.status(403).send(getErrorPage('Access Denied', 'Unauthorized.'))
   db.prepare(
     'UPDATE guild_settings SET fun_features_enabled = CASE WHEN fun_features_enabled = 1 THEN 0 ELSE 1 END WHERE guild_id = ?'
   ).run(guildId)
   res.redirect(`/fun?guild=${guildId}`)
+})
+
+app.post('/fun/delete/:id', async (req, res) => {
+  if (!req.isAuthenticated()) return res.redirect('/auth/discord')
+
+  const trigger = db
+    .prepare('SELECT * FROM reaction_triggers WHERE id = ?')
+    .get(req.params.id)
+  if (!trigger) return res.redirect('/fun')
+
+  const managedGuilds = await getManagedGuilds(req.user.id)
+  if (!managedGuilds.includes(trigger.guild_id)) {
+    return res
+      .status(403)
+      .send(
+        getErrorPage(
+          'Access Denied',
+          "You don't have permission to delete this trigger."
+        )
+      )
+  }
+
+  db.prepare('DELETE FROM reaction_triggers WHERE id = ?').run(req.params.id)
+  db.prepare('DELETE FROM triggered_messages WHERE trigger_id = ?').run(
+    req.params.id
+  )
+
+  const redirectGuild = req.query.guild || trigger.guild_id
+  res.redirect(`/fun?guild=${redirectGuild}`)
 })
 
 // ============================================================
@@ -3123,10 +3212,11 @@ app.get('/admin/login', (req, res) => {
                 <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-2xl">
                     ${
                       error
-                        ? `<div class="bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold px-4 py-3 rounded-xl mb-4 uppercase tracking-widest">❌ ${error}</div>`
+                        ? `<div class="bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold px-4 py-3 rounded-xl mb-4 uppercase tracking-widest">❌ ${sanitize(error)}</div>`
                         : ''
                     }
                     <form method="POST" action="/admin/login" class="space-y-4">
+                        ${csrfInput(req)}
                         <div>
                             <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2 block">Passphrase</label>
                             <input type="password" name="secret" autofocus
@@ -3326,9 +3416,9 @@ app.get('/admin', requireAdmin, (req, res) => {
                                   .get(g.guild_id).c
                                 return `
                                 <tr class="hover:bg-white/5 transition">
-                                    <td class="p-4 text-sm font-bold text-white">${
+                                    <td class="p-4 text-sm font-bold text-white">${sanitize(
                                       g.guild_name
-                                    }</td>
+                                    )}</td>
                                     <td class="p-4 text-[10px] mono text-slate-500">${
                                       g.guild_id
                                     }</td>
@@ -3369,9 +3459,9 @@ app.get('/admin', requireAdmin, (req, res) => {
                             <span class="px-2 py-0.5 rounded text-[8px] font-black ${getActionColor(
                               l.action
                             )} border shrink-0">${l.action}</span>
-                            <p class="text-xs text-slate-400 flex-1 truncate">${
+                            <p class="text-xs text-slate-400 flex-1 truncate">${sanitize(
                               l.details
-                            }</p>
+                            )}</p>
                             <span class="text-[9px] text-slate-600 mono shrink-0">${new Date(
                               l.timestamp
                             ).toLocaleString()}</span>
@@ -3450,12 +3540,14 @@ app.get('/admin/users', requireAdmin, (req, res) => {
                                 <span class="text-[9px] text-slate-600 mono">${new Date(
                                   u.banned_at
                                 ).toLocaleDateString()}</span>
-                                <a href="/admin/globalunban/${
+                                <form method="POST" action="/admin/globalunban/${
                                   u.user_id
-                                }" onclick="return confirm('Remove ${sanitize(
+                                }" onsubmit="return confirm('Remove ${sanitize(
                           name
-                        )} from global blacklist?')"
-                                   class="text-[9px] font-black uppercase text-emerald-400 hover:text-emerald-300 transition">Unban</a>
+                        )} from global blacklist?')" class="inline m-0">
+                                    ${csrfInput(req)}
+                                    <button type="submit" class="text-[9px] font-black uppercase text-emerald-400 hover:text-emerald-300 transition bg-transparent border-0 cursor-pointer p-0">Unban</button>
+                                </form>
                             </div>
                         </div>`
                       })
@@ -3510,11 +3602,13 @@ app.get('/admin/users', requireAdmin, (req, res) => {
                           '<span class="text-[9px] text-slate-600 font-mono">' +
                           date +
                           '</span>' +
-                          '<a href="/admin/unblock/' +
+                          '<form method="POST" action="/admin/unblock/' +
                           u.guild_id +
                           '/' +
                           u.user_id +
-                          '" onclick="return confirm(\'Unblock this user?\')" class="text-[9px] font-black uppercase text-emerald-400 hover:text-emerald-300 transition px-2 py-1 bg-emerald-400/10 rounded">Unblock</a>' +
+                          '" onsubmit="return confirm(\'Unblock this user?\')" class="inline m-0">' +
+                          csrfInput(req) +
+                          '<button type="submit" class="text-[9px] font-black uppercase text-emerald-400 hover:text-emerald-300 transition px-2 py-1 bg-emerald-400/10 rounded border-0 cursor-pointer">Unblock</button></form>' +
                           '</div>' +
                           '</div>'
                         )
@@ -3554,10 +3648,12 @@ app.get('/admin/users', requireAdmin, (req, res) => {
                                 <span class="text-[9px] text-yellow-500 font-bold">Expires <span data-expire="${
                                   u.expires_at
                                 }">...</span></span>
-                                <a href="/admin/unsuspend/${u.guild_id}/${
+                                <form method="POST" action="/admin/unsuspend/${u.guild_id}/${
                           u.user_id
-                        }" onclick="return confirm('Lift this suspension?')"
-                                   class="text-[9px] font-black uppercase text-emerald-400 hover:text-emerald-300 transition">Lift</a>
+                        }" onsubmit="return confirm('Lift this suspension?')" class="inline m-0">
+                                    ${csrfInput(req)}
+                                    <button type="submit" class="text-[9px] font-black uppercase text-emerald-400 hover:text-emerald-300 transition bg-transparent border-0 cursor-pointer p-0">Lift</button>
+                                </form>
                             </div>
                         </div>
                     `
@@ -3611,12 +3707,12 @@ app.get('/admin/errors', requireAdmin, (req, res) => {
                               e.action
                             )} border shrink-0 mt-0.5">${e.action}</span>
                             <div class="flex-1 min-w-0">
-                                <p class="text-xs text-slate-300 font-medium">${
+                                <p class="text-xs text-slate-300 font-medium">${sanitize(
                                   e.details
-                                }</p>
+                                )}</p>
                                 ${
                                   e.user_name
-                                    ? `<p class="text-[10px] text-slate-600 mt-0.5">User: ${e.user_name} (${e.user_id})</p>`
+                                    ? `<p class="text-[10px] text-slate-600 mt-0.5">User: ${sanitize(e.user_name)} (${sanitize(e.user_id)})</p>`
                                     : ''
                                 }
                             </div>
@@ -3694,10 +3790,12 @@ app.get('/admin/database', requireAdmin, (req, res) => {
                       .reduce((a, t) => a + t.count, 0)
                       .toLocaleString()}</p>
                 </div>
-                <a href="/admin/database/vacuum" onclick="return confirm('Run VACUUM? This will optimize the database.')"
-                   class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition">
-                    Run VACUUM
-                </a>
+                <form method="POST" action="/admin/database/vacuum" onsubmit="return confirm('Run VACUUM? This will optimize the database.')" class="m-0">
+                    ${csrfInput(req)}
+                    <button type="submit" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition cursor-pointer">
+                        Run VACUUM
+                    </button>
+                </form>
             </div>
 
             <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
@@ -3720,7 +3818,7 @@ app.get('/admin/database', requireAdmin, (req, res) => {
     `)
 })
 
-app.get('/admin/database/vacuum', requireAdmin, (req, res) => {
+app.post('/admin/database/vacuum', requireAdmin, (req, res) => {
   db.prepare('VACUUM').run()
   res.redirect('/admin/database')
 })
@@ -3840,21 +3938,21 @@ app.get('/admin/system', requireAdmin, (req, res) => {
 })
 
 // ADMIN action routes
-app.get('/admin/globalunban/:userId', requireAdmin, (req, res) => {
+app.post('/admin/globalunban/:userId', requireAdmin, (req, res) => {
   db.prepare('DELETE FROM banned_users WHERE user_id = ?').run(
     req.params.userId
   )
   res.redirect('/admin/users')
 })
 
-app.get('/admin/unblock/:guildId/:userId', requireAdmin, (req, res) => {
+app.post('/admin/unblock/:guildId/:userId', requireAdmin, (req, res) => {
   db.prepare(
     'DELETE FROM blocked_users WHERE guild_id = ? AND user_id = ?'
   ).run(req.params.guildId, req.params.userId)
   res.redirect('/admin/users')
 })
 
-app.get('/admin/unsuspend/:guildId/:userId', requireAdmin, (req, res) => {
+app.post('/admin/unsuspend/:guildId/:userId', requireAdmin, (req, res) => {
   db.prepare(
     'DELETE FROM suspended_users WHERE guild_id = ? AND user_id = ?'
   ).run(req.params.guildId, req.params.userId)
@@ -3864,7 +3962,7 @@ app.get('/admin/unsuspend/:guildId/:userId', requireAdmin, (req, res) => {
 app.get('/metrics/leaderboard', async (req, res) => {
   if (!req.isAuthenticated()) return res.redirect('/auth/discord')
 
-  const managedGuildIds = getManagedGuilds(req.user.id)
+  const managedGuildIds = await getManagedGuilds(req.user.id)
   if (managedGuildIds.length === 0) return res.redirect('/metrics')
 
   const selectedGuildId = req.query.guild || managedGuildIds[0]
@@ -4016,6 +4114,7 @@ app.get('/metrics/leaderboard', async (req, res) => {
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
                     <!-- Editor -->
                     <form method="POST" action="/metrics/leaderboard/profile" class="space-y-4">
+                        ${csrfInput(req)}
                         <input type="hidden" name="guild" value="${selectedGuildId}">
 
                         <div class="grid grid-cols-2 gap-3">
@@ -4385,7 +4484,7 @@ app.post(
 app.get('/metrics', async (req, res) => {
   if (!req.isAuthenticated()) return res.redirect('/auth/discord')
 
-  const managedGuildIds = getManagedGuilds(req.user.id)
+  const managedGuildIds = await getManagedGuilds(req.user.id)
   if (managedGuildIds.length === 0)
     return res.send(getErrorPage('No Access', 'No managed servers found.'))
 
@@ -4805,11 +4904,11 @@ app.get('/metrics', async (req, res) => {
                                         ?.replace('Unanswered 24h+: ', '') ||
                                         'Unknown thread'
                                     )}</p>
-                                    <p class="text-[10px] text-slate-500 mt-0.5">Opened <t:${Math.floor(
-                                      e.created_at / 1000
-                                    )}:R> • <t:${Math.floor(
-                              e.created_at / 1000
-                            )}:D></p>
+                                    <p class="text-[10px] text-slate-500 mt-0.5">Opened ${new Date(
+                                      e.created_at
+                                    ).toLocaleString()} (${Math.floor(
+                                      (Date.now() - e.created_at) / 3600000
+                                    )}h ago)</p>
                                 </div>
                                 <a href="https://discord.com/channels/${selectedGuildId}/${
                               e.thread_id
@@ -4841,35 +4940,6 @@ app.use((req, res) => {
         '404'
       )
     )
-})
-
-app.get('/fun/delete/:id', async (req, res) => {
-  if (!req.isAuthenticated()) return res.redirect('/auth/discord')
-
-  const trigger = db
-    .prepare('SELECT * FROM reaction_triggers WHERE id = ?')
-    .get(req.params.id)
-  if (!trigger) return res.redirect('/fun')
-
-  const managedGuilds = getManagedGuilds(req.user.id)
-  if (!managedGuilds.includes(trigger.guild_id)) {
-    return res
-      .status(403)
-      .send(
-        getErrorPage(
-          'Access Denied',
-          "You don't have permission to delete this trigger."
-        )
-      )
-  }
-
-  db.prepare('DELETE FROM reaction_triggers WHERE id = ?').run(req.params.id)
-  db.prepare('DELETE FROM triggered_messages WHERE trigger_id = ?').run(
-    req.params.id
-  )
-
-  const redirectGuild = req.query.guild || trigger.guild_id
-  res.redirect(`/fun?guild=${redirectGuild}`)
 })
 
 app.listen(3000, '0.0.0.0')
@@ -4982,6 +5052,17 @@ client.once('clientReady', async c => {
     await checkStaleThreads()
   }, 6 * 60 * 60 * 1000)
 
+  // Daily pruning of audit_logs older than 90 days
+  setInterval(() => {
+    try {
+      db.prepare(
+        "DELETE FROM audit_logs WHERE timestamp < datetime('now', '-90 days')"
+      ).run()
+    } catch (e) {
+      console.error('Log pruning error:', e.message)
+    }
+  }, 24 * 60 * 60 * 1000)
+
   await checkStaleThreads()
 })
 
@@ -5048,7 +5129,7 @@ async function checkStaleThreads () {
         return
       }
 
-      const closeTime = Math.floor((Date.now() + 6 * 60 * 60 * 1000) / 1000)
+      const closeTime = Math.floor((Date.now() + 6 * 24 * 60 * 60 * 1000) / 1000)
       const warningEmbed = new EmbedBuilder()
         .setTitle('⚠️ Thread Inactivity Warning')
         .setDescription(
@@ -5211,7 +5292,10 @@ client.on('threadCreate', async thread => {
   if (settings.unanswered_tag) {
     try {
       const currentTags = thread.appliedTags || []
-      if (!currentTags.includes(settings.unanswered_tag)) {
+      if (
+        !currentTags.includes(settings.unanswered_tag) &&
+        currentTags.length < 5
+      ) {
         await thread.setAppliedTags([...currentTags, settings.unanswered_tag])
       }
     } catch (e) {
@@ -5517,12 +5601,50 @@ client.on('interactionCreate', async interaction => {
     }
 
     const forum = interaction.options.getChannel('forum')
-    const resTag = interaction.options.getString('resolved_tag')
-    const dupTag = interaction.options.getString('duplicate_tag')
-    const unansTag = interaction.options.getString('unanswered_tag') || null
+    const rawResTag = interaction.options.getString('resolved_tag').trim()
+    const rawDupTag = interaction.options.getString('duplicate_tag').trim()
+    const rawUnansTag = interaction.options.getString('unanswered_tag')?.trim() || null
     const rawRoles = interaction.options.getString('helper_roles')
-    const cleanRoles = rawRoles.replace(/\s+/g, '')
+    const roleList = rawRoles
+      .replace(/[<@&>\s]/g, '')
+      .split(',')
+      .filter(id => /^\d{17,20}$/.test(id))
+    const cleanRoles = [...new Set(roleList)].join(',')
     const auditChannel = interaction.options.getChannel('audit_channel')
+
+    if (roleList.length === 0) {
+      return interaction.reply({
+        content:
+          '❌ No valid Role IDs found in `helper_roles`. Paste numeric Role IDs (or role mentions) separated by commas.',
+        ephemeral: true
+      })
+    }
+
+    const availableTags = forum.availableTags || []
+    const resolveTag = input => {
+      if (!input) return null
+      const byId = availableTags.find(t => t.id === input)
+      if (byId) return byId.id
+      const byName = availableTags.find(
+        t => t.name.toLowerCase() === input.toLowerCase()
+      )
+      return byName ? byName.id : null
+    }
+
+    const resTag = resolveTag(rawResTag)
+    const dupTag = resolveTag(rawDupTag)
+    const unansTag = rawUnansTag ? resolveTag(rawUnansTag) : null
+
+    if (!resTag || !dupTag || (rawUnansTag && !unansTag)) {
+      const tagList =
+        availableTags.length > 0
+          ? availableTags.map(t => `• **${t.name}**: \`${t.id}\``).join('\n')
+          : '*(No tags exist on this forum channel yet — create them in Discord first!)*'
+      return interaction.reply({
+        content: `❌ One or more forum tags could not be found in <#${forum.id}>.\nYou can enter either the **tag name** or **tag ID**. Available tags:\n${tagList}`,
+        ephemeral: true
+      })
+    }
 
     db.prepare(
       `INSERT OR REPLACE INTO guild_settings (guild_id, guild_name, forum_id, resolved_tag, duplicate_tag, unanswered_tag, helper_role_id, audit_channel_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
@@ -5637,6 +5759,13 @@ client.on('interactionCreate', async interaction => {
   }
 
   if (interaction.commandName === 'resolved') {
+    if (!interaction.channel?.isThread()) {
+      return interaction.reply({
+        content: '❌ This command can only be used inside a forum thread.',
+        ephemeral: true
+      })
+    }
+
     const isOwner = interaction.user.id === interaction.channel.ownerId
     const isAdmin = interaction.member.permissions.has(
       PermissionFlagsBits.Administrator
@@ -5694,6 +5823,13 @@ client.on('interactionCreate', async interaction => {
   }
 
   if (interaction.commandName === 'cancel') {
+    if (!interaction.channel?.isThread()) {
+      return interaction.reply({
+        content: '❌ This command can only be used inside a forum thread.',
+        ephemeral: true
+      })
+    }
+
     const settings = getSettings(interaction.guildId)
     if (!settings)
       return interaction.reply({
@@ -5796,6 +5932,13 @@ client.on('interactionCreate', async interaction => {
   }
 
   if (interaction.commandName === 'duplicate') {
+    if (!interaction.channel?.isThread()) {
+      return interaction.reply({
+        content: '❌ This command can only be used inside a forum thread.',
+        ephemeral: true
+      })
+    }
+
     const isAdmin = interaction.member.permissions.has(
       PermissionFlagsBits.Administrator
     )
@@ -5812,10 +5955,10 @@ client.on('interactionCreate', async interaction => {
 
     try {
       const currentTags = interaction.channel.appliedTags || []
-      const newTags = [
-        ...currentTags.filter(t => t !== settings.unanswered_tag),
-        settings.duplicate_tag
-      ]
+      const filteredTags = currentTags.filter(
+        t => t !== settings.unanswered_tag && t !== settings.duplicate_tag
+      )
+      const newTags = [...filteredTags.slice(0, 4), settings.duplicate_tag]
       await interaction.channel.setAppliedTags(newTags)
 
       const duplicateEmbed = new EmbedBuilder()
@@ -5871,12 +6014,15 @@ client.on('interactionCreate', async interaction => {
     }
 
     try {
+      const parsedTitle = parseVars(snippet.title, interaction)
+      const parsedDesc = parseVars(snippet.description, interaction)
       const embed = new EmbedBuilder()
-        .setTitle(parseVars(snippet.title, interaction))
-        .setURL(snippet.url || null)
-        .setDescription(parseVars(snippet.description, interaction))
         .setColor(snippet.color || '#FFAA00')
         .setTimestamp()
+
+      if (parsedTitle) embed.setTitle(parsedTitle)
+      if (snippet.url && snippet.url.startsWith('http')) embed.setURL(snippet.url)
+      if (parsedDesc) embed.setDescription(parsedDesc)
 
       if (snippet.image_url && snippet.image_url.startsWith('http'))
         embed.setImage(snippet.image_url)
@@ -6080,6 +6226,22 @@ client.on('interactionCreate', async interaction => {
   }
 
   if (interaction.commandName === 'reactmessage') {
+    const isAdmin = interaction.member.permissions.has(
+      PermissionFlagsBits.Administrator
+    )
+    const canManage = interaction.member.permissions.has(
+      PermissionFlagsBits.ManageMessages
+    )
+    const isHelper = hasHelperRole(interaction.member, settings)
+
+    if (!isAdmin && !canManage && !isHelper) {
+      return interaction.reply({
+        content:
+          '❌ **Access Denied:** Manage Messages or Helper role required.',
+        ephemeral: true
+      })
+    }
+
     const targetUser = interaction.options.getUser('user')
     const count = interaction.options.getInteger('count')
     const reaction = interaction.options.getString('reaction')
@@ -6604,11 +6766,6 @@ client.on('interactionCreate', async interaction => {
               thread.id,
               null
             )
-            await logToDiscord(
-              interaction.guildId,
-              'BULK_CLOSE',
-              `Bulk close executed by <@${userId}>: ${closed} threads closed (${days}d cutoff)`
-            )
             closed++
           } catch (e) {
             console.error(`Failed to close thread ${thread.name}:`, e.message)
@@ -6618,6 +6775,14 @@ client.on('interactionCreate', async interaction => {
         3,
         2000
       ) // 3 at a time, 2s between chunks
+
+      if (closed > 0) {
+        await logToDiscord(
+          interaction.guildId,
+          'BULK_CLOSE',
+          `Bulk close executed by <@${userId}>: **${closed}** thread${closed === 1 ? '' : 's'} closed (${days}d cutoff)`
+        )
+      }
 
       const resultEmbed = new EmbedBuilder()
         .setTitle('✅ Bulk Close Complete')
