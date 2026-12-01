@@ -323,11 +323,47 @@ try {
   /* exists */
 }
 
+try {
+  db.prepare(`ALTER TABLE thread_tracking ADD COLUMN thread_name TEXT`).run()
+} catch (e) {
+  /* exists */
+}
+try {
+  db.prepare(
+    `ALTER TABLE thread_tracking ADD COLUMN message_count INTEGER DEFAULT 0`
+  ).run()
+} catch (e) {
+  /* exists */
+}
+try {
+  db.prepare(
+    `ALTER TABLE thread_tracking ADD COLUMN last_message_at INTEGER`
+  ).run()
+} catch (e) {
+  /* exists */
+}
+
+db.prepare(
+  `CREATE TABLE IF NOT EXISTS thread_message_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL,
+    guild_id TEXT NOT NULL,
+    user_id TEXT,
+    created_at INTEGER NOT NULL
+  )`
+).run()
+
 db.prepare(
   'CREATE INDEX IF NOT EXISTS idx_audit_logs_guild_time ON audit_logs(guild_id, timestamp)'
 ).run()
 db.prepare(
   'CREATE INDEX IF NOT EXISTS idx_thread_tracking_guild ON thread_tracking(guild_id)'
+).run()
+db.prepare(
+  'CREATE INDEX IF NOT EXISTS idx_tme_guild_time ON thread_message_events(guild_id, created_at)'
+).run()
+db.prepare(
+  'CREATE INDEX IF NOT EXISTS idx_tme_thread_time ON thread_message_events(thread_id, created_at)'
 ).run()
 
 // --- HELPERS ---
@@ -1057,6 +1093,10 @@ function getReadableName (channelId, guildId) {
     const channel = guild?.channels.cache.get(channelId)
 
     if (channel) return channel.name
+    const tracked = db
+      .prepare('SELECT thread_name FROM thread_tracking WHERE thread_id = ?')
+      .get(channelId)
+    if (tracked?.thread_name) return tracked.thread_name
     const settings = getSettings(guildId)
     if (settings && settings.forum_id === channelId) return 'Main Forum'
     return `Thread #${channelId.slice(-4)}`
@@ -5404,6 +5444,445 @@ app.post(
   }
 )
 
+function parseSqlUtcMs (raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+  if (!raw) return null
+  const str = String(raw).trim()
+  if (/^\d+$/.test(str)) return parseInt(str, 10)
+  const iso =
+    str.includes(' ') && !str.includes('T') ? str.replace(' ', 'T') + 'Z' : str
+  const ms = Date.parse(iso)
+  return Number.isNaN(ms) ? null : ms
+}
+
+function formatDurationShort (ms) {
+  if (ms === null || ms === undefined || Number.isNaN(ms)) return 'No data'
+  if (ms < 60000) return `${Math.max(1, Math.round(ms / 1000))}s`
+  if (ms < 3600000) return `${Math.round(ms / 60000)}m`
+  if (ms < 86400000) return `${(ms / 3600000).toFixed(1)}h`
+  return `${(ms / 86400000).toFixed(1)}d`
+}
+
+function getBucketKey (ms, granularity) {
+  const d = new Date(ms)
+  if (granularity === 'month') {
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(
+      2,
+      '0'
+    )}`
+  }
+  if (granularity === 'week') {
+    const day = d.getUTCDay() || 7
+    const mon = new Date(
+      Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - (day - 1))
+    )
+    return mon.toISOString().slice(0, 10)
+  }
+  return d.toISOString().slice(0, 10)
+}
+
+function buildMetricsBuckets (range, fromStr, toStr, allTimestamps) {
+  const DAY = 86400000
+  const now = Date.now()
+  const nowDate = new Date(now)
+  const todayStart = Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate()
+  )
+  const todayEnd = todayStart + DAY - 1
+
+  let cleanRange = ['week', 'month', 'year', 'all', 'custom'].includes(range)
+    ? range
+    : 'month'
+  let startMs = todayStart - 29 * DAY
+  let endMs = todayEnd
+  let resolvedFrom = ''
+  let resolvedTo = ''
+
+  if (cleanRange === 'week') {
+    startMs = todayStart - 6 * DAY
+  } else if (cleanRange === 'month') {
+    startMs = todayStart - 29 * DAY
+  } else if (cleanRange === 'year') {
+    startMs = Date.UTC(
+      nowDate.getUTCFullYear(),
+      nowDate.getUTCMonth() - 11,
+      1
+    )
+  } else if (cleanRange === 'all') {
+    const valid = allTimestamps.filter(t => Number.isFinite(t) && t > 0)
+    const minTs = valid.length > 0 ? Math.min(...valid) : todayStart - 29 * DAY
+    const minDate = new Date(minTs)
+    const minDay = Date.UTC(
+      minDate.getUTCFullYear(),
+      minDate.getUTCMonth(),
+      minDate.getUTCDate()
+    )
+    startMs = Math.min(minDay, todayStart - 6 * DAY)
+  } else if (cleanRange === 'custom') {
+    const parsedFrom = /^\d{4}-\d{2}-\d{2}$/.test(fromStr || '')
+      ? Date.parse(`${fromStr}T00:00:00Z`)
+      : NaN
+    const parsedTo = /^\d{4}-\d{2}-\d{2}$/.test(toStr || '')
+      ? Date.parse(`${toStr}T23:59:59.999Z`)
+      : NaN
+    if (!Number.isNaN(parsedFrom) && !Number.isNaN(parsedTo)) {
+      startMs = Math.min(parsedFrom, parsedTo)
+      endMs = Math.max(parsedFrom, parsedTo)
+      if (endMs - startMs > 1825 * DAY) {
+        startMs = endMs - 1825 * DAY
+      }
+    } else {
+      cleanRange = 'month'
+      startMs = todayStart - 29 * DAY
+    }
+  }
+
+  resolvedFrom = new Date(startMs).toISOString().slice(0, 10)
+  resolvedTo = new Date(endMs).toISOString().slice(0, 10)
+
+  const spanDays = Math.max(1, Math.ceil((endMs - startMs) / DAY))
+  let granularity = 'day'
+  if (cleanRange === 'year' || spanDays > 365) {
+    granularity = 'month'
+  } else if (spanDays > 62) {
+    granularity = 'week'
+  }
+
+  const buckets = []
+  const seenKeys = new Set()
+
+  if (granularity === 'month') {
+    const s = new Date(startMs)
+    const e = new Date(endMs)
+    let y = s.getUTCFullYear()
+    let m = s.getUTCMonth()
+    const endY = e.getUTCFullYear()
+    const endM = e.getUTCMonth()
+    while ((y < endY || (y === endY && m <= endM)) && buckets.length < 120) {
+      const cur = new Date(Date.UTC(y, m, 1))
+      const key = `${cur.getUTCFullYear()}-${String(
+        cur.getUTCMonth() + 1
+      ).padStart(2, '0')}`
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key)
+        buckets.push({
+          key,
+          label: cur.toLocaleDateString('en-US', {
+            month: 'short',
+            year: 'numeric',
+            timeZone: 'UTC'
+          }),
+          shortLabel: cur.toLocaleDateString('en-US', {
+            month: 'short',
+            year: '2-digit',
+            timeZone: 'UTC'
+          })
+        })
+      }
+      m++
+      if (m > 11) {
+        m = 0
+        y++
+      }
+    }
+  } else if (granularity === 'week') {
+    const s = new Date(startMs)
+    const day = s.getUTCDay() || 7
+    let curMs = Date.UTC(
+      s.getUTCFullYear(),
+      s.getUTCMonth(),
+      s.getUTCDate() - (day - 1)
+    )
+    while (curMs <= endMs && buckets.length < 120) {
+      const cur = new Date(curMs)
+      const key = cur.toISOString().slice(0, 10)
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key)
+        const short = cur.toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          timeZone: 'UTC'
+        })
+        buckets.push({
+          key,
+          label: `Week of ${short}`,
+          shortLabel: short
+        })
+      }
+      curMs += 7 * DAY
+    }
+  } else {
+    const s = new Date(startMs)
+    let curMs = Date.UTC(s.getUTCFullYear(), s.getUTCMonth(), s.getUTCDate())
+    while (curMs <= endMs && buckets.length < 120) {
+      const cur = new Date(curMs)
+      const key = cur.toISOString().slice(0, 10)
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key)
+        buckets.push({
+          key,
+          label: cur.toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+            timeZone: 'UTC'
+          }),
+          shortLabel: cur.toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            timeZone: 'UTC'
+          })
+        })
+      }
+      curMs += DAY
+    }
+  }
+
+  return {
+    range: cleanRange,
+    granularity,
+    startMs,
+    endMs,
+    resolvedFrom,
+    resolvedTo,
+    buckets
+  }
+}
+
+function renderSvgActivityChart (chartId, buckets, newSeries, answeredSeries) {
+  const W = 640
+  const H = 220
+  const padL = 36
+  const padR = 14
+  const padT = 16
+  const padB = 30
+  const plotW = W - padL - padR
+  const plotH = H - padT - padB
+
+  const rawMax = Math.max(...newSeries, ...answeredSeries, 1)
+  const niceMax =
+    rawMax <= 4 ? 4 : Math.ceil(rawMax / 4) * 4
+  const n = buckets.length
+  const xAt = i => (n > 1 ? padL + (i / (n - 1)) * plotW : padL + plotW / 2)
+  const yAt = v => padT + plotH - (v / niceMax) * plotH
+  const colW = n > 1 ? plotW / n : plotW
+
+  const toLinePath = vals =>
+    vals
+      .map((v, i) => `${i === 0 ? 'M' : 'L'} ${xAt(i).toFixed(1)} ${yAt(v).toFixed(1)}`)
+      .join(' ')
+  const toAreaPath = vals =>
+    `${toLinePath(vals)} L ${xAt(vals.length - 1).toFixed(1)} ${(
+      padT + plotH
+    ).toFixed(1)} L ${xAt(0).toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map(f => ({
+    val: Math.round(niceMax * f),
+    y: padT + plotH - f * plotH
+  }))
+
+  const maxLabels = Math.min(n, 7)
+  const labelIndices = new Set()
+  if (n === 1) {
+    labelIndices.add(0)
+  } else {
+    for (let k = 0; k < maxLabels; k++) {
+      labelIndices.add(Math.round((k / (maxLabels - 1)) * (n - 1)))
+    }
+  }
+
+  return `
+    <div class="relative select-none" data-chart-root="${chartId}">
+        <svg viewBox="0 0 ${W} ${H}" class="w-full h-56 overflow-visible">
+            <defs>
+                <linearGradient id="${chartId}-grad-new" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" style="stop-color: var(--accent); stop-opacity: 0.28"/>
+                    <stop offset="100%" style="stop-color: var(--accent); stop-opacity: 0"/>
+                </linearGradient>
+                <linearGradient id="${chartId}-grad-ans" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#10b981" stop-opacity="0.24"/>
+                    <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+                </linearGradient>
+            </defs>
+
+            ${yTicks
+              .map(
+                t => `
+                <line x1="${padL}" y1="${t.y.toFixed(1)}" x2="${W - padR}" y2="${t.y.toFixed(1)}" stroke="#1e293b" stroke-dasharray="3 3" stroke-width="1"/>
+                <text x="${padL - 8}" y="${(t.y + 3).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="9" font-family="JetBrains Mono, monospace">${t.val}</text>
+            `
+              )
+              .join('')}
+
+            ${
+              n > 1
+                ? `
+                <path d="${toAreaPath(newSeries)}" fill="url(#${chartId}-grad-new)"/>
+                <path d="${toAreaPath(answeredSeries)}" fill="url(#${chartId}-grad-ans)"/>
+                <path d="${toLinePath(newSeries)}" fill="none" style="stroke: var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="${toLinePath(answeredSeries)}" fill="none" stroke="#10b981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            `
+                : ''
+            }
+
+            ${buckets
+              .map((_, i) => {
+                const x = xAt(i)
+                return `
+                    <circle cx="${x.toFixed(1)}" cy="${yAt(newSeries[i]).toFixed(1)}" r="${n > 35 ? 2 : 3.2}" style="fill: var(--accent); stroke: #0b0f1a" stroke-width="1.5"/>
+                    <circle cx="${x.toFixed(1)}" cy="${yAt(answeredSeries[i]).toFixed(1)}" r="${n > 35 ? 2 : 3.2}" fill="#10b981" stroke="#0b0f1a" stroke-width="1.5"/>
+                `
+              })
+              .join('')}
+
+            <line data-chart-guide x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#94a3b8" stroke-dasharray="2 2" stroke-width="1" opacity="0"/>
+
+            ${buckets
+              .map((b, i) => {
+                if (!labelIndices.has(i)) return ''
+                return `<text x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#64748b" font-size="9" font-family="JetBrains Mono, monospace">${sanitize(
+                  b.shortLabel
+                )}</text>`
+              })
+              .join('')}
+
+            ${buckets
+              .map((b, i) => {
+                const x = xAt(i)
+                const rectX = n > 1 ? Math.max(padL, x - colW / 2) : padL
+                const tip = sanitize(
+                  JSON.stringify({
+                    label: b.label,
+                    xPct: Number(((x / W) * 100).toFixed(1)),
+                    items: [
+                      { name: 'New Threads', value: newSeries[i], color: 'var(--accent)' },
+                      { name: 'Answered', value: answeredSeries[i], color: '#10b981' }
+                    ]
+                  })
+                )
+                return `<rect x="${rectX.toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${plotH}" fill="transparent" class="cursor-crosshair" data-chart-x="${x.toFixed(1)}" data-chart-tip="${tip}"/>`
+              })
+              .join('')}
+        </svg>
+        <div data-chart-tooltip class="hidden pointer-events-none absolute top-2 z-20 bg-slate-950/95 border border-slate-700 rounded-xl px-3 py-2 shadow-xl text-[10px] min-w-[140px]"></div>
+    </div>
+  `
+}
+
+function renderSvgResponseTimeChart (chartId, buckets, bucketStats, periodAvgMs) {
+  const W = 640
+  const H = 220
+  const padL = 42
+  const padR = 14
+  const padT = 16
+  const padB = 30
+  const plotW = W - padL - padR
+  const plotH = H - padT - padB
+
+  const avgValues = bucketStats.map(s => (s.count > 0 ? s.avgMs : null))
+  const validAvgs = avgValues.filter(v => v !== null)
+  const maxMs = Math.max(
+    ...validAvgs,
+    periodAvgMs || 0,
+    600000 // at least 10m scale
+  )
+  const useHours = maxMs >= 5400000 // >= 90m -> scale ticks in hours
+  const maxUnitVal = useHours ? maxMs / 3600000 : maxMs / 60000
+  const niceMaxUnit =
+    maxUnitVal <= 10
+      ? Math.ceil(maxUnitVal / 2) * 2
+      : Math.ceil(maxUnitVal / 10) * 10
+  const niceMaxMs = niceMaxUnit * (useHours ? 3600000 : 60000)
+
+  const n = buckets.length
+  const slotW = plotW / Math.max(n, 1)
+  const barW = Math.max(4, Math.min(26, slotW * 0.62))
+  const xCenter = i => padL + (i + 0.5) * slotW
+  const yAtMs = ms => padT + plotH - Math.min(1, ms / niceMaxMs) * plotH
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map(f => ({
+    label: `${Math.round(niceMaxUnit * f * 10) / 10}${useHours ? 'h' : 'm'}`,
+    y: padT + plotH - f * plotH
+  }))
+
+  const maxLabels = Math.min(n, 7)
+  const labelIndices = new Set()
+  if (n === 1) {
+    labelIndices.add(0)
+  } else {
+    for (let k = 0; k < maxLabels; k++) {
+      labelIndices.add(Math.round((k / (maxLabels - 1)) * (n - 1)))
+    }
+  }
+
+  return `
+    <div class="relative select-none" data-chart-root="${chartId}">
+        <svg viewBox="0 0 ${W} ${H}" class="w-full h-56 overflow-visible">
+            ${yTicks
+              .map(
+                t => `
+                <line x1="${padL}" y1="${t.y.toFixed(1)}" x2="${W - padR}" y2="${t.y.toFixed(1)}" stroke="#1e293b" stroke-dasharray="3 3" stroke-width="1"/>
+                <text x="${padL - 8}" y="${(t.y + 3).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="9" font-family="JetBrains Mono, monospace">${t.label}</text>
+            `
+              )
+              .join('')}
+
+            ${
+              periodAvgMs !== null
+                ? `<line x1="${padL}" y1="${yAtMs(periodAvgMs).toFixed(1)}" x2="${W - padR}" y2="${yAtMs(periodAvgMs).toFixed(1)}" style="stroke: var(--accent)" stroke-dasharray="5 4" stroke-width="1.5" opacity="0.75"/>`
+                : ''
+            }
+
+            ${buckets
+              .map((_, i) => {
+                const st = bucketStats[i]
+                if (!st || st.count === 0) return ''
+                const cx = xCenter(i)
+                const yTop = yAtMs(st.avgMs)
+                const barH = Math.max(3, padT + plotH - yTop)
+                return `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" fill="#38bdf8" fill-opacity="0.82"/>`
+              })
+              .join('')}
+
+            <line data-chart-guide x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#94a3b8" stroke-dasharray="2 2" stroke-width="1" opacity="0"/>
+
+            ${buckets
+              .map((b, i) => {
+                if (!labelIndices.has(i)) return ''
+                return `<text x="${xCenter(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#64748b" font-size="9" font-family="JetBrains Mono, monospace">${sanitize(
+                  b.shortLabel
+                )}</text>`
+              })
+              .join('')}
+
+            ${buckets
+              .map((b, i) => {
+                const st = bucketStats[i]
+                const cx = xCenter(i)
+                const tip = sanitize(
+                  JSON.stringify({
+                    label: b.label,
+                    xPct: Number(((cx / W) * 100).toFixed(1)),
+                    items: [
+                      {
+                        name: st.count > 0 ? `Avg (${st.count} resp)` : 'No responses',
+                        value: st.count > 0 ? formatDurationShort(st.avgMs) : '—',
+                        color: '#38bdf8'
+                      }
+                    ]
+                  })
+                )
+                return `<rect x="${(padL + i * slotW).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent" class="cursor-crosshair" data-chart-x="${cx.toFixed(1)}" data-chart-tip="${tip}"/>`
+              })
+              .join('')}
+        </svg>
+        <div data-chart-tooltip class="hidden pointer-events-none absolute top-2 z-20 bg-slate-950/95 border border-slate-700 rounded-xl px-3 py-2 shadow-xl text-[10px] min-w-[140px]"></div>
+    </div>
+  `
+}
+
 app.get('/metrics', async (req, res) => {
   if (!req.isAuthenticated()) return res.redirect('/auth/discord')
 
@@ -5419,6 +5898,110 @@ app.get('/metrics', async (req, res) => {
   const selectedGuildName = selectedGuildObj
     ? selectedGuildObj.name
     : selectedGuildId
+  const guildSettings = getSettings(selectedGuildId)
+
+  // Live forum thread cache map (for messageCount, tags, names, open/locked state)
+  const liveThreads = new Map()
+  const forumChannel = guildSettings?.forum_id
+    ? selectedGuildObj?.channels.cache.get(guildSettings.forum_id)
+    : null
+  if (forumChannel?.threads?.cache) {
+    for (const [tid, thread] of forumChannel.threads.cache) {
+      liveThreads.set(tid, thread)
+    }
+  }
+
+  // Pull all tracked threads + relevant audit logs for accurate unified analytics
+  const trackedRows = db
+    .prepare('SELECT * FROM thread_tracking WHERE guild_id = ?')
+    .all(selectedGuildId)
+  const trackedMap = new Map(trackedRows.map(r => [r.thread_id, r]))
+
+  const threadAuditRows = db
+    .prepare(
+      `SELECT action, details, timestamp, thread_id
+       FROM audit_logs
+       WHERE guild_id = ? AND action IN ('GREET', 'ANSWERED', 'RESOLVED', 'AUTO_CLOSE', 'DUPLICATE')
+       ORDER BY timestamp ASC`
+    )
+    .all(selectedGuildId)
+
+  // Build deduplicated thread creation events & answered events
+  const createdEvents = []
+  const createdThreadIds = new Set()
+  for (const row of trackedRows) {
+    if (row.created_at) {
+      createdEvents.push({
+        threadId: row.thread_id,
+        name: row.thread_name || null,
+        ts: row.created_at
+      })
+      createdThreadIds.add(row.thread_id)
+    }
+  }
+  for (const [tid, lt] of liveThreads) {
+    if (!createdThreadIds.has(tid) && lt.createdTimestamp) {
+      createdEvents.push({
+        threadId: tid,
+        name: lt.name || null,
+        ts: lt.createdTimestamp
+      })
+      createdThreadIds.add(tid)
+    }
+  }
+  for (const log of threadAuditRows) {
+    if (log.action !== 'GREET') continue
+    const ts = parseSqlUtcMs(log.timestamp)
+    if (!ts) continue
+    if (log.thread_id) {
+      if (!createdThreadIds.has(log.thread_id)) {
+        createdEvents.push({ threadId: log.thread_id, name: null, ts })
+        createdThreadIds.add(log.thread_id)
+      }
+    } else {
+      const logName = (log.details || '').replace(/^Welcomed user in\s+/i, '').trim()
+      const hasMatch = createdEvents.some(
+        ev => ev.name && ev.name === logName && Math.abs(ev.ts - ts) < 300000
+      )
+      if (!hasMatch) {
+        createdEvents.push({ threadId: null, name: logName, ts })
+      }
+    }
+  }
+
+  const answeredEvents = []
+  const answeredThreadIds = new Set()
+  for (const row of trackedRows) {
+    if (row.first_response_at) {
+      answeredEvents.push({
+        threadId: row.thread_id,
+        name: row.thread_name || null,
+        ts: row.first_response_at
+      })
+      answeredThreadIds.add(row.thread_id)
+    }
+  }
+  for (const log of threadAuditRows) {
+    if (log.action !== 'ANSWERED') continue
+    const ts = parseSqlUtcMs(log.timestamp)
+    if (!ts) continue
+    if (log.thread_id) {
+      if (!answeredThreadIds.has(log.thread_id)) {
+        answeredEvents.push({ threadId: log.thread_id, name: null, ts })
+        answeredThreadIds.add(log.thread_id)
+      }
+    } else {
+      const logName = (log.details || '')
+        .replace(/^Removed unanswered tag from:\s*/i, '')
+        .trim()
+      const hasMatch = answeredEvents.some(
+        ev => ev.name && ev.name === logName && Math.abs(ev.ts - ts) < 300000
+      )
+      if (!hasMatch) {
+        answeredEvents.push({ threadId: null, name: logName, ts })
+      }
+    }
+  }
 
   // Only count responses under 24h — late responses are recorded but excluded from rankings
   const responseTimes = db
@@ -5434,6 +6017,76 @@ app.get('/metrics', async (req, res) => {
     )
     .all(selectedGuildId)
 
+  const allResponseTimestamps = trackedRows
+    .filter(
+      r =>
+        r.first_response_at &&
+        r.created_at &&
+        r.first_response_at >= r.created_at &&
+        r.first_response_at - r.created_at <= 86400000
+    )
+    .map(r => ({
+      ts: r.first_response_at,
+      durationMs: r.first_response_at - r.created_at
+    }))
+
+  const allTimestamps = [
+    ...createdEvents.map(e => e.ts),
+    ...answeredEvents.map(e => e.ts),
+    ...allResponseTimestamps.map(r => r.ts)
+  ]
+
+  const timeCtx = buildMetricsBuckets(
+    req.query.range,
+    req.query.from,
+    req.query.to,
+    allTimestamps
+  )
+
+  const bucketIndex = new Map(timeCtx.buckets.map((b, i) => [b.key, i]))
+  const newSeries = new Array(timeCtx.buckets.length).fill(0)
+  const answeredSeries = new Array(timeCtx.buckets.length).fill(0)
+  const responseBucketSums = timeCtx.buckets.map(() => ({ sumMs: 0, count: 0 }))
+
+  let rangeNewCount = 0
+  for (const ev of createdEvents) {
+    if (ev.ts < timeCtx.startMs || ev.ts > timeCtx.endMs) continue
+    const idx = bucketIndex.get(getBucketKey(ev.ts, timeCtx.granularity))
+    if (idx !== undefined) {
+      newSeries[idx]++
+      rangeNewCount++
+    }
+  }
+
+  let rangeAnsweredCount = 0
+  for (const ev of answeredEvents) {
+    if (ev.ts < timeCtx.startMs || ev.ts > timeCtx.endMs) continue
+    const idx = bucketIndex.get(getBucketKey(ev.ts, timeCtx.granularity))
+    if (idx !== undefined) {
+      answeredSeries[idx]++
+      rangeAnsweredCount++
+    }
+  }
+
+  let periodRespSum = 0
+  let periodRespCount = 0
+  for (const r of allResponseTimestamps) {
+    if (r.ts < timeCtx.startMs || r.ts > timeCtx.endMs) continue
+    periodRespSum += r.durationMs
+    periodRespCount++
+    const idx = bucketIndex.get(getBucketKey(r.ts, timeCtx.granularity))
+    if (idx !== undefined) {
+      responseBucketSums[idx].sumMs += r.durationMs
+      responseBucketSums[idx].count++
+    }
+  }
+  const responseBucketStats = responseBucketSums.map(b => ({
+    count: b.count,
+    avgMs: b.count > 0 ? b.sumMs / b.count : 0
+  }))
+  const periodAvgMs =
+    periodRespCount > 0 ? periodRespSum / periodRespCount : null
+
   const avgResponseMs =
     responseTimes.length > 0
       ? responseTimes.reduce(
@@ -5443,13 +6096,11 @@ app.get('/metrics', async (req, res) => {
       : null
 
   const avgResponseDisplay =
-    avgResponseMs === null
-      ? 'No data yet'
-      : avgResponseMs < 3600000
-      ? `${Math.round(avgResponseMs / 60000)} minutes`
-      : avgResponseMs < 86400000
-      ? `${(avgResponseMs / 3600000).toFixed(1)} hours`
-      : `${(avgResponseMs / 86400000).toFixed(1)} days`
+    periodAvgMs !== null
+      ? formatDurationShort(periodAvgMs)
+      : avgResponseMs !== null
+      ? formatDurationShort(avgResponseMs)
+      : 'No data'
 
   // Top responders
   const responderCounts = {}
@@ -5489,20 +6140,6 @@ app.get('/metrics', async (req, res) => {
     )
     .all(selectedGuildId)
 
-  // Thread activity by day (last 30 days)
-  const dailyThreads = db
-    .prepare(
-      `
-        SELECT DATE(timestamp) as day, COUNT(*) as count
-        FROM audit_logs
-        WHERE guild_id = ? AND action = 'GREET'
-        AND timestamp >= datetime('now', '-30 days')
-        GROUP BY DATE(timestamp)
-        ORDER BY day ASC
-    `
-    )
-    .all(selectedGuildId)
-
   // Resolution stats
   const totalResolved = db
     .prepare(
@@ -5530,8 +6167,137 @@ app.get('/metrics', async (req, res) => {
     )
     .get(selectedGuildId).c
 
+  const totalThreadsAllTime = Math.max(totalGreets, createdEvents.length)
   const resolutionRate =
-    totalGreets > 0 ? ((totalResolved / totalGreets) * 100).toFixed(1) : '0'
+    totalThreadsAllTime > 0
+      ? ((totalResolved / totalThreadsAllTime) * 100).toFixed(1)
+      : '0'
+
+  // Weekly message activity & popular threads
+  const oneWeekAgo = Date.now() - 7 * 86400000
+  const weeklyMsgRows = db
+    .prepare(
+      `SELECT thread_id, COUNT(*) as msg_count, MAX(created_at) as latest_at
+       FROM thread_message_events
+       WHERE guild_id = ? AND created_at >= ?
+       GROUP BY thread_id
+       ORDER BY msg_count DESC`
+    )
+    .all(selectedGuildId, oneWeekAgo)
+  const weeklyMsgMap = new Map(weeklyMsgRows.map(r => [r.thread_id, r]))
+  const totalWeeklyEventMsgs = weeklyMsgRows.reduce(
+    (sum, r) => sum + r.msg_count,
+    0
+  )
+
+  const allMessageThreadStats = db
+    .prepare(
+      `SELECT thread_id, COUNT(*) as msg_count, MAX(created_at) as latest_at
+       FROM thread_message_events
+       WHERE guild_id = ?
+       GROUP BY thread_id`
+    )
+    .all(selectedGuildId)
+  const totalEventMsgMap = new Map(
+    allMessageThreadStats.map(r => [r.thread_id, r])
+  )
+
+  const mergedThreadIds = new Set([
+    ...trackedMap.keys(),
+    ...liveThreads.keys(),
+    ...totalEventMsgMap.keys()
+  ])
+  const threadStatsList = []
+  for (const tid of mergedThreadIds) {
+    const dbRow = trackedMap.get(tid)
+    const lt = liveThreads.get(tid)
+    const evTotal = totalEventMsgMap.get(tid)
+    const evWeek = weeklyMsgMap.get(tid)
+    const msgCount = Math.max(
+      dbRow?.message_count || 0,
+      lt?.messageCount || 0,
+      evTotal?.msg_count || 0
+    )
+    const createdAt = dbRow?.created_at || lt?.createdTimestamp || evTotal?.latest_at || 0
+    const lastActiveAt = Math.max(
+      dbRow?.last_message_at || 0,
+      evTotal?.latest_at || 0,
+      createdAt
+    )
+    const name = lt?.name || dbRow?.thread_name || getReadableName(tid, selectedGuildId)
+    const tags = lt?.appliedTags || []
+    const isResolved =
+      Boolean(guildSettings?.resolved_tag && tags.includes(guildSettings.resolved_tag)) ||
+      Boolean(guildSettings?.duplicate_tag && tags.includes(guildSettings.duplicate_tag)) ||
+      Boolean(lt?.locked) ||
+      Boolean(lt?.archived)
+    const hasUnansweredTag = Boolean(
+      guildSettings?.unanswered_tag && tags.includes(guildSettings.unanswered_tag)
+    )
+    const isAnswered = Boolean(dbRow?.first_response_at) || (!hasUnansweredTag && msgCount > 1 && lt && !hasUnansweredTag)
+
+    threadStatsList.push({
+      threadId: tid,
+      name,
+      msgCount,
+      weeklyMsgs: evWeek?.msg_count || 0,
+      createdAt,
+      lastActiveAt,
+      isResolved,
+      hasUnansweredTag,
+      firstResponseAt: dbRow?.first_response_at || null,
+      isAnswered
+    })
+  }
+
+  // Most Active Thread This Week
+  let mostActiveThisWeek = null
+  let weeklyMetricMode = 'events'
+  if (weeklyMsgRows.length > 0) {
+    const topWeekId = weeklyMsgRows[0].thread_id
+    mostActiveThisWeek =
+      threadStatsList.find(t => t.threadId === topWeekId) || null
+  } else {
+    weeklyMetricMode = 'total'
+    const recentActive = threadStatsList
+      .filter(t => t.lastActiveAt >= oneWeekAgo && t.msgCount > 0)
+      .sort((a, b) => b.msgCount - a.msgCount)
+    mostActiveThisWeek = recentActive[0] || null
+  }
+
+  // Most Popular Threads (most messages & relative share/multiplier)
+  const popularThreads = threadStatsList
+    .filter(t => t.msgCount > 0)
+    .sort((a, b) => b.msgCount - a.msgCount)
+    .slice(0, 5)
+  const avgThreadMessages =
+    popularThreads.length > 0
+      ? threadStatsList.reduce((s, t) => s + t.msgCount, 0) /
+        Math.max(threadStatsList.filter(t => t.msgCount > 0).length, 1)
+      : 0
+
+  // Newly Unanswered Threads (open threads awaiting first response, newest first)
+  const nowMs = Date.now()
+  const unansweredThreads = threadStatsList
+    .filter(t => {
+      if (t.isResolved) return false
+      if (t.hasUnansweredTag) return true
+      return !t.firstResponseAt && trackedMap.has(t.threadId)
+    })
+    .sort((a, b) => b.createdAt - a.createdAt)
+  const newlyUnanswered24hCount = unansweredThreads.filter(
+    t => nowMs - t.createdAt < 86400000
+  ).length
+
+  const rangeLabelMap = {
+    week: 'Past Week',
+    month: 'Past Month',
+    year: 'Past Year',
+    all: 'All Time',
+    custom: `${timeCtx.resolvedFrom} → ${timeCtx.resolvedTo}`
+  }
+  const rangeHref = (r, extra = '') =>
+    `/metrics?guild=${encodeURIComponent(selectedGuildId)}&range=${r}${extra}`
 
   res.send(`
         <html>
@@ -5540,7 +6306,7 @@ app.get('/metrics', async (req, res) => {
         <div class="max-w-7xl mx-auto">
             ${getNav('metrics', req)}
 
-            <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
+            <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
                 <div>
                     <h1 class="text-3xl font-black text-white uppercase tracking-tighter">
                         Server <span class="text-[#FFAA00]">Metrics</span>
@@ -5560,38 +6326,92 @@ app.get('/metrics', async (req, res) => {
                 </div>
             </div>
 
+            <!-- Time Range Controls -->
+            <div class="bg-slate-900/40 border border-slate-800 rounded-2xl p-4 mb-6 flex flex-wrap items-center justify-between gap-4">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="text-[9px] font-black text-slate-500 uppercase tracking-widest mr-1">Timeframe:</span>
+                    ${[
+                      { id: 'week', label: 'Past Week' },
+                      { id: 'month', label: 'Past Month' },
+                      { id: 'year', label: 'Past Year' },
+                      { id: 'all', label: 'All Time' }
+                    ]
+                      .map(
+                        opt => `
+                        <a href="${rangeHref(opt.id)}"
+                           class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition border ${
+                             timeCtx.range === opt.id
+                               ? 'bg-[#FFAA00] text-black border-[#FFAA00] shadow-md shadow-amber-500/10'
+                               : 'bg-slate-950/70 text-slate-400 border-slate-800 hover:text-white hover:border-slate-700'
+                           }">${opt.label}</a>
+                    `
+                      )
+                      .join('')}
+                    <button type="button"
+                            id="customRangeToggle"
+                            class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition border cursor-pointer ${
+                              timeCtx.range === 'custom'
+                                ? 'bg-[#FFAA00] text-black border-[#FFAA00]'
+                                : 'bg-slate-950/70 text-slate-400 border-slate-800 hover:text-white hover:border-slate-700'
+                            }">Custom</button>
+                </div>
+
+                <form method="GET" action="/metrics" id="customRangeForm" class="${
+                  timeCtx.range === 'custom' ? 'flex' : 'hidden'
+                } items-center gap-2 flex-wrap m-0">
+                    <input type="hidden" name="guild" value="${sanitize(selectedGuildId)}">
+                    <input type="hidden" name="range" value="custom">
+                    <input type="date" name="from" value="${sanitize(
+                      timeCtx.resolvedFrom
+                    )}" required class="bg-slate-950 border border-slate-800 focus:border-[#FFAA00] text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg outline-none">
+                    <span class="text-[10px] text-slate-500 font-bold">to</span>
+                    <input type="date" name="to" value="${sanitize(
+                      timeCtx.resolvedTo
+                    )}" required class="bg-slate-950 border border-slate-800 focus:border-[#FFAA00] text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg outline-none">
+                    <button type="submit" class="bg-[#FFAA00] hover:bg-[#FFC040] text-black px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider cursor-pointer transition">Apply</button>
+                </form>
+
+                <span class="text-[10px] mono text-slate-500">${sanitize(
+                  rangeLabelMap[timeCtx.range]
+                )} • ${timeCtx.buckets.length} ${
+                  timeCtx.granularity
+                }${timeCtx.buckets.length === 1 ? '' : 's'}</span>
+            </div>
+
             <!-- Top Stats -->
-            <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-8">
+            <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
                 ${[
                   {
-                    label: 'Total Threads',
-                    value: totalGreets,
-                    sub: 'all time',
-                    color: 'amber'
+                    label: 'Threads',
+                    value: rangeNewCount,
+                    sub: `${totalThreadsAllTime.toLocaleString()} all time`
+                  },
+                  {
+                    label: 'Answered',
+                    value: rangeAnsweredCount,
+                    sub: `${
+                      rangeNewCount > 0
+                        ? Math.min(
+                            100,
+                            Math.round((rangeAnsweredCount / rangeNewCount) * 100)
+                          )
+                        : 0
+                    }% in range`
+                  },
+                  {
+                    label: 'Newly Unanswered',
+                    value: newlyUnanswered24hCount,
+                    sub: `${unansweredThreads.length} open unanswered`
                   },
                   {
                     label: 'Resolved',
                     value: totalResolved,
-                    sub: `${resolutionRate}% rate`,
-                    color: 'emerald'
-                  },
-                  {
-                    label: 'Auto-Closed',
-                    value: totalAutoClose,
-                    sub: 'inactivity',
-                    color: 'slate'
+                    sub: `${resolutionRate}% rate • ${totalAutoClose} auto`
                   },
                   {
                     label: 'Escalations',
                     value: totalEscalations,
-                    sub: '24h+ unanswered',
-                    color: 'red'
-                  },
-                  {
-                    label: 'Snippet Uses',
-                    value: totalSnippets,
-                    sub: 'total',
-                    color: 'blue'
+                    sub: `${totalSnippets.toLocaleString()} snippet uses`
                   }
                 ]
                   .map(
@@ -5610,6 +6430,260 @@ app.get('/metrics', async (req, res) => {
                   .join('')}
             </div>
 
+            <!-- Graphs Row: Thread Activity (New vs Answered) + Average Response Time -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+                <div class="bg-slate-900/40 border border-slate-800 rounded-2xl p-6">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+                        <div>
+                            <h3 class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Thread Activity — ${sanitize(
+                              rangeLabelMap[timeCtx.range]
+                            )}</h3>
+                            <p class="text-[10px] text-slate-600 mt-0.5">Created threads vs. answered threads</p>
+                        </div>
+                        <div class="flex items-center gap-3 text-[10px] font-bold">
+                            <span class="inline-flex items-center gap-1.5 text-slate-300">
+                                <span class="w-2.5 h-2.5 rounded-full bg-[#FFAA00]"></span>
+                                New (${rangeNewCount})
+                            </span>
+                            <span class="inline-flex items-center gap-1.5 text-slate-300">
+                                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                                Answered (${rangeAnsweredCount})
+                            </span>
+                        </div>
+                    </div>
+                    ${
+                      rangeNewCount === 0 && rangeAnsweredCount === 0
+                        ? `
+                        <div class="h-56 flex flex-col items-center justify-center text-center border border-dashed border-slate-800 rounded-xl px-4">
+                            <p class="text-slate-500 text-xs font-bold">No thread activity in ${sanitize(
+                              rangeLabelMap[timeCtx.range]
+                            )}.</p>
+                            ${
+                              timeCtx.range !== 'all'
+                                ? `<a href="${rangeHref(
+                                    'all'
+                                  )}" class="mt-3 text-[10px] font-black uppercase tracking-wider text-[#FFAA00] hover:underline">Switch to All Time →</a>`
+                                : ''
+                            }
+                        </div>`
+                        : renderSvgActivityChart(
+                            'threadActivityChart',
+                            timeCtx.buckets,
+                            newSeries,
+                            answeredSeries
+                          )
+                    }
+                </div>
+
+                <div class="bg-slate-900/40 border border-slate-800 rounded-2xl p-6">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+                        <div>
+                            <h3 class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Average Response Time — ${sanitize(
+                              rangeLabelMap[timeCtx.range]
+                            )}</h3>
+                            <p class="text-[10px] text-slate-600 mt-0.5">${
+                              periodRespCount > 0
+                                ? `Period avg: ${formatDurationShort(
+                                    periodAvgMs
+                                  )} across ${periodRespCount} thread${
+                                    periodRespCount === 1 ? '' : 's'
+                                  }`
+                                : 'First helper response speed (under 24h)'
+                            }</p>
+                        </div>
+                        <div class="flex items-center gap-3 text-[10px] font-bold">
+                            <span class="inline-flex items-center gap-1.5 text-slate-300">
+                                <span class="w-2.5 h-2.5 rounded-sm bg-sky-400"></span>
+                                Avg Time
+                            </span>
+                            <span class="inline-flex items-center gap-1.5 text-slate-400">
+                                <span class="w-3 border-t-2 border-dashed border-[#FFAA00]"></span>
+                                Period Avg
+                            </span>
+                        </div>
+                    </div>
+                    ${
+                      periodRespCount === 0
+                        ? `
+                        <div class="h-56 flex flex-col items-center justify-center text-center border border-dashed border-slate-800 rounded-xl px-4">
+                            <p class="text-slate-500 text-xs font-bold">No timed responses recorded in ${sanitize(
+                              rangeLabelMap[timeCtx.range]
+                            )}.</p>
+                            ${
+                              timeCtx.range !== 'all'
+                                ? `<a href="${rangeHref(
+                                    'all'
+                                  )}" class="mt-3 text-[10px] font-black uppercase tracking-wider text-[#FFAA00] hover:underline">Switch to All Time →</a>`
+                                : ''
+                            }
+                        </div>`
+                        : renderSvgResponseTimeChart(
+                            'responseTimeChart',
+                            timeCtx.buckets,
+                            responseBucketStats,
+                            periodAvgMs
+                          )
+                    }
+                </div>
+            </div>
+
+            <!-- Thread Activity Highlights: Most Active This Week + Most Popular + Newly Unanswered -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+                <!-- Most Active This Week & Popular Threads -->
+                <div class="bg-slate-900/40 border border-slate-800 rounded-2xl p-6 flex flex-col gap-5">
+                    <div>
+                        <div class="flex items-center justify-between mb-3">
+                            <h3 class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Most Active Thread This Week</h3>
+                            <span class="text-[9px] font-bold text-slate-500 uppercase">Last 7 Days</span>
+                        </div>
+                        ${
+                          mostActiveThisWeek
+                            ? `
+                            <div class="bg-slate-950/70 border border-[#FFAA00]/30 rounded-xl p-4 flex items-center justify-between gap-4">
+                                <div class="min-w-0 flex-1">
+                                    <p class="text-sm font-black text-white truncate">${sanitize(
+                                      mostActiveThisWeek.name
+                                    )}</p>
+                                    <div class="flex items-center gap-3 flex-wrap mt-1 text-[10px] text-slate-400">
+                                        <span class="text-[#FFAA00] font-black">${
+                                          weeklyMetricMode === 'events'
+                                            ? `${mostActiveThisWeek.weeklyMsgs} msgs this week`
+                                            : `${mostActiveThisWeek.msgCount} total msgs`
+                                        }</span>
+                                        ${
+                                          weeklyMetricMode === 'events' &&
+                                          totalWeeklyEventMsgs > 0
+                                            ? `<span>${Math.round(
+                                                (mostActiveThisWeek.weeklyMsgs /
+                                                  totalWeeklyEventMsgs) *
+                                                  100
+                                              )}% of weekly traffic</span>`
+                                            : ''
+                                        }
+                                        <span class="mono text-slate-500" data-timestamp="${mostActiveThisWeek.lastActiveAt}">--</span>
+                                    </div>
+                                </div>
+                                <a href="https://discord.com/channels/${selectedGuildId}/${mostActiveThisWeek.threadId}" target="_blank"
+                                   class="shrink-0 bg-[#FFAA00] hover:bg-[#FFC040] text-black px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition">
+                                    Open →
+                                </a>
+                            </div>
+                        `
+                            : `<p class="text-xs text-slate-600 italic bg-slate-950/40 border border-slate-800/60 rounded-xl p-4">No thread message activity recorded this week yet.</p>`
+                        }
+                    </div>
+
+                    <div>
+                        <div class="flex items-center justify-between mb-3">
+                            <h3 class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Most Popular Threads</h3>
+                            <span class="text-[9px] font-bold text-slate-600 uppercase">Messages & Relative Share</span>
+                        </div>
+                        ${
+                          popularThreads.length > 0
+                            ? `
+                            <div class="space-y-2.5">
+                                ${popularThreads
+                                  .map((t, idx) => {
+                                    const maxMsgs = popularThreads[0].msgCount
+                                    const pct = Math.max(
+                                      6,
+                                      Math.round((t.msgCount / maxMsgs) * 100)
+                                    )
+                                    const relMult =
+                                      avgThreadMessages > 0
+                                        ? (t.msgCount / avgThreadMessages).toFixed(1)
+                                        : '1.0'
+                                    return `
+                                    <div class="bg-slate-950/50 border border-slate-800/70 rounded-xl p-3 impulse-density-row">
+                                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                                            <a href="https://discord.com/channels/${selectedGuildId}/${t.threadId}" target="_blank"
+                                               class="text-xs font-bold text-white hover:text-[#FFAA00] truncate flex-1 transition">
+                                                <span class="text-slate-500 mono mr-1.5">#${
+                                                  idx + 1
+                                                }</span>${sanitize(t.name)}
+                                            </a>
+                                            <div class="flex items-center gap-2 shrink-0">
+                                                ${
+                                                  t.weeklyMsgs > 0
+                                                    ? `<span class="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded">+${t.weeklyMsgs} wk</span>`
+                                                    : ''
+                                                }
+                                                <span class="text-[10px] font-black text-[#FFAA00] mono">${t.msgCount} msgs</span>
+                                                <span class="text-[9px] text-slate-500 mono">${relMult}x avg</span>
+                                            </div>
+                                        </div>
+                                        <div class="w-full bg-slate-800/80 rounded-full h-1.5">
+                                            <div class="bg-[#FFAA00] h-1.5 rounded-full transition-all" style="width: ${pct}%"></div>
+                                        </div>
+                                    </div>`
+                                  })
+                                  .join('')}
+                            </div>
+                        `
+                            : `<p class="text-xs text-slate-600 italic py-4 text-center">No thread message counts recorded yet.</p>`
+                        }
+                    </div>
+                </div>
+
+                <!-- Newly Unanswered Threads -->
+                <div class="bg-slate-900/40 border border-slate-800 rounded-2xl overflow-hidden flex flex-col">
+                    <div class="p-5 border-b border-slate-800 flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-2.5">
+                            <span class="w-2 h-2 rounded-full ${
+                              unansweredThreads.length > 0
+                                ? 'bg-[#FFAA00] animate-pulse'
+                                : 'bg-emerald-500'
+                            }"></span>
+                            <h3 class="text-[10px] font-black text-slate-300 uppercase tracking-widest">
+                                Newly Unanswered Threads (${unansweredThreads.length})
+                            </h3>
+                        </div>
+                        <span class="text-[9px] font-bold uppercase text-slate-500">${newlyUnanswered24hCount} under 24h</span>
+                    </div>
+                    ${
+                      unansweredThreads.length === 0
+                        ? `<div class="flex-1 flex flex-col items-center justify-center p-8 text-center">
+                               <p class="text-xs font-bold text-emerald-400 uppercase tracking-wider">All caught up!</p>
+                               <p class="text-[11px] text-slate-600 mt-1">No open threads are waiting for a first response.</p>
+                           </div>`
+                        : `<div class="divide-y divide-slate-800/40 max-h-[420px] overflow-y-auto">
+                            ${unansweredThreads
+                              .slice(0, 12)
+                              .map(t => {
+                                const isNew = nowMs - t.createdAt < 86400000
+                                return `
+                                <div class="p-4 impulse-density-row hover:bg-white/5 transition flex items-center justify-between gap-3">
+                                    <div class="min-w-0 flex-1">
+                                        <div class="flex items-center gap-2">
+                                            <span class="px-1.5 py-0.5 rounded border text-[8px] font-black uppercase shrink-0 ${
+                                              isNew
+                                                ? 'bg-[#FFAA00]/15 text-[#FFAA00] border-[#FFAA00]/30'
+                                                : 'bg-red-500/10 text-red-400 border-red-500/30'
+                                            }">${isNew ? 'New' : '24h+'}</span>
+                                            <p class="text-xs font-bold text-white truncate">${sanitize(
+                                              t.name
+                                            )}</p>
+                                        </div>
+                                        <div class="flex items-center gap-2.5 mt-1 text-[10px] text-slate-500">
+                                            <span class="mono" data-timestamp="${t.createdAt}">--</span>
+                                            <span>•</span>
+                                            <span>${t.msgCount} msg${
+                                              t.msgCount === 1 ? '' : 's'
+                                            }</span>
+                                        </div>
+                                    </div>
+                                    <a href="https://discord.com/channels/${selectedGuildId}/${t.threadId}" target="_blank"
+                                       class="shrink-0 text-[9px] font-black uppercase tracking-widest text-[#FFAA00] hover:text-amber-300 border border-[#FFAA00]/30 px-3 py-1.5 rounded-lg transition">
+                                        Answer →
+                                    </a>
+                                </div>`
+                              })
+                              .join('')}
+                        </div>`
+                    }
+                </div>
+            </div>
+
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
                 <!-- Response Time -->
                 <div class="bg-slate-900/40 border border-slate-800 rounded-2xl p-6">
@@ -5618,7 +6692,7 @@ app.get('/metrics', async (req, res) => {
                         <p class="text-4xl font-black text-[#FFAA00] mb-2">${avgResponseDisplay}</p>
                         <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Average first helper response</p>
                         <p class="text-[9px] text-slate-600 mt-1">Based on ${
-                          responseTimes.length
+                          periodRespCount > 0 ? periodRespCount : responseTimes.length
                         } threads with responses</p>
                     </div>
 
@@ -5703,11 +6777,16 @@ app.get('/metrics', async (req, res) => {
                 <div class="bg-slate-900/40 border border-slate-800 rounded-2xl p-6">
                     <h3 class="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-5">Action Breakdown</h3>
                     <div class="space-y-3">
-                        ${actionCounts
-                          .map(a => {
-                            const maxCount = actionCounts[0].count
-                            const pct = Math.round((a.count / maxCount) * 100)
-                            return `
+                        ${
+                          actionCounts.length === 0
+                            ? '<p class="text-xs text-slate-600 italic py-6 text-center">No audit actions recorded yet.</p>'
+                            : actionCounts
+                                .map(a => {
+                                  const maxCount = actionCounts[0].count
+                                  const pct = Math.round(
+                                    (a.count / maxCount) * 100
+                                  )
+                                  return `
                             <div>
                                 <div class="flex justify-between mb-1">
                                     <span class="text-[10px] font-black text-slate-400 uppercase">${a.action.replace(
@@ -5720,55 +6799,11 @@ app.get('/metrics', async (req, res) => {
                                     <div class="bg-[#FFAA00] h-1.5 rounded-full transition-all" style="width: ${pct}%"></div>
                                 </div>
                             </div>`
-                          })
-                          .join('')}
+                                })
+                                .join('')
+                        }
                     </div>
                 </div>
-            </div>
-
-            <!-- Daily Thread Activity -->
-            <div class="bg-slate-900/40 border border-slate-800 rounded-2xl p-6">
-                <h3 class="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-6">New Threads — Last 30 Days</h3>
-                ${
-                  dailyThreads.length === 0
-                    ? `
-                    <p class="text-center text-slate-600 py-8 text-xs italic">No thread activity recorded yet in the last 30 days.</p>
-                `
-                    : `
-                <div class="flex items-end gap-1 h-32">
-                    ${(() => {
-                      const maxVal = Math.max(
-                        ...dailyThreads.map(d => d.count),
-                        1
-                      )
-                      return dailyThreads
-                        .map(d => {
-                          const height = Math.max(
-                            4,
-                            Math.round((d.count / maxVal) * 100)
-                          )
-                          return `
-                            <div class="flex-1 flex flex-col items-center gap-1 group relative">
-                                <div class="absolute bottom-full mb-1 bg-slate-800 text-white text-[9px] font-bold px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap pointer-events-none">
-                                    ${d.day}: ${d.count} thread${
-                            d.count !== 1 ? 's' : ''
-                          }
-                                </div>
-                                <div class="w-full bg-[#FFAA00]/80 hover:bg-[#FFAA00] rounded-sm transition-all" style="height: ${height}%"></div>
-                            </div>`
-                        })
-                        .join('')
-                    })()}
-                </div>
-                <div class="flex justify-between mt-2">
-                    <span class="text-[9px] text-slate-600">${
-                      dailyThreads[0]?.day || ''
-                    }</span>
-                    <span class="text-[9px] text-slate-600">${
-                      dailyThreads[dailyThreads.length - 1]?.day || ''
-                    }</span>
-                </div>`
-                }
             </div>
 
             <!-- Active Escalations -->
@@ -5926,6 +6961,86 @@ app.get('/metrics', async (req, res) => {
             })()}
 
         </div>
+        <script>
+            (function () {
+                var toggleBtn = document.getElementById('customRangeToggle');
+                var customForm = document.getElementById('customRangeForm');
+                if (toggleBtn && customForm) {
+                    toggleBtn.addEventListener('click', function () {
+                        customForm.classList.toggle('hidden');
+                        customForm.classList.toggle('flex');
+                    });
+                }
+
+                document.querySelectorAll('[data-chart-root]').forEach(function (root) {
+                    var guide = root.querySelector('[data-chart-guide]');
+                    var tooltip = root.querySelector('[data-chart-tooltip]');
+                    if (!tooltip) return;
+
+                    function showTip(rect) {
+                        var raw = rect.getAttribute('data-chart-tip');
+                        var x = rect.getAttribute('data-chart-x');
+                        if (!raw) return;
+                        var data;
+                        try { data = JSON.parse(raw); } catch (e) { return; }
+
+                        if (guide && x) {
+                            guide.setAttribute('x1', x);
+                            guide.setAttribute('x2', x);
+                            guide.setAttribute('opacity', '0.55');
+                        }
+
+                        tooltip.textContent = '';
+                        var hdr = document.createElement('div');
+                        hdr.className = 'font-black text-white mb-1 mono';
+                        hdr.textContent = data.label || '';
+                        tooltip.appendChild(hdr);
+
+                        (data.items || []).forEach(function (item) {
+                            var row = document.createElement('div');
+                            row.className = 'flex items-center justify-between gap-3';
+                            var left = document.createElement('span');
+                            left.className = 'flex items-center gap-1.5 text-slate-300';
+                            var dot = document.createElement('span');
+                            dot.className = 'w-2 h-2 rounded-full inline-block shrink-0';
+                            dot.style.background = item.color || 'var(--accent)';
+                            var nameSpan = document.createElement('span');
+                            nameSpan.textContent = item.name;
+                            left.appendChild(dot);
+                            left.appendChild(nameSpan);
+
+                            var val = document.createElement('span');
+                            val.className = 'font-black text-white mono';
+                            val.textContent = String(item.value);
+
+                            row.appendChild(left);
+                            row.appendChild(val);
+                            tooltip.appendChild(row);
+                        });
+
+                        tooltip.classList.remove('hidden');
+                        if (data.xPct > 65) {
+                            tooltip.style.left = '';
+                            tooltip.style.right = Math.max(4, 100 - data.xPct + 2) + '%';
+                        } else {
+                            tooltip.style.right = '';
+                            tooltip.style.left = Math.min(72, data.xPct + 2) + '%';
+                        }
+                    }
+
+                    function hideTip() {
+                        tooltip.classList.add('hidden');
+                        if (guide) guide.setAttribute('opacity', '0');
+                    }
+
+                    root.querySelectorAll('[data-chart-tip]').forEach(function (rect) {
+                        rect.addEventListener('mouseenter', function () { showTip(rect); });
+                        rect.addEventListener('click', function () { showTip(rect); });
+                    });
+                    root.addEventListener('mouseleave', hideTip);
+                });
+            })();
+        </script>
         </body></html>
     `)
 })
@@ -6083,15 +7198,32 @@ client.once('clientReady', async c => {
 
       const threads = await forumChannel.threads.fetchActive()
       const toTrack = []
+      const updateTracked = db.prepare(
+        `UPDATE thread_tracking
+         SET thread_name = COALESCE(?, thread_name),
+             message_count = MAX(COALESCE(message_count, 0), ?),
+             last_message_at = COALESCE(last_message_at, ?)
+         WHERE thread_id = ?`
+      )
 
       for (const [threadId, thread] of threads.threads) {
-        if (!thread.createdTimestamp || thread.createdTimestamp < twoWeeksAgo)
-          continue
-        if (thread.appliedTags.includes(settings.resolved_tag)) continue
+        const msgCount = thread.messageCount || 0
         const existing = db
           .prepare('SELECT 1 FROM thread_tracking WHERE thread_id = ?')
           .get(threadId)
-        if (!existing) toTrack.push({ threadId, thread })
+        if (existing) {
+          updateTracked.run(
+            thread.name || null,
+            msgCount,
+            thread.createdTimestamp || Date.now(),
+            threadId
+          )
+          continue
+        }
+        if (!thread.createdTimestamp || thread.createdTimestamp < twoWeeksAgo)
+          continue
+        if (thread.appliedTags.includes(settings.resolved_tag)) continue
+        toTrack.push({ threadId, thread })
       }
 
       console.log(`📋 ${guild.name}: ${toTrack.length} new threads to register`)
@@ -6100,14 +7232,18 @@ client.once('clientReady', async c => {
       for (let i = 0; i < toTrack.length; i += 50) {
         const batch = toTrack.slice(i, i + 50)
         const insert = db.prepare(
-          'INSERT INTO thread_tracking (thread_id, guild_id, created_at) VALUES (?, ?, ?)'
+          'INSERT INTO thread_tracking (thread_id, guild_id, created_at, thread_name, message_count, last_message_at) VALUES (?, ?, ?, ?, ?, ?)'
         )
         const insertMany = db.transaction(items => {
           for (const { threadId, thread } of items) {
+            const createdTs = thread.createdTimestamp || Date.now()
             insert.run(
               threadId,
               settings.guild_id,
-              thread.createdTimestamp || Date.now()
+              createdTs,
+              thread.name || null,
+              thread.messageCount || 0,
+              createdTs
             )
           }
         })
@@ -6401,9 +7537,10 @@ client.on('threadCreate', async thread => {
   const settings = getSettings(thread.guildId)
   if (!settings || thread.parentId !== settings.forum_id) return
 
+  const now = Date.now()
   db.prepare(
-    'INSERT OR REPLACE INTO thread_tracking (thread_id, guild_id, created_at) VALUES (?, ?, ?)'
-  ).run(thread.id, thread.guildId, Date.now())
+    'INSERT OR REPLACE INTO thread_tracking (thread_id, guild_id, created_at, thread_name, message_count, last_message_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(thread.id, thread.guildId, now, thread.name || null, 1, now)
 
   if (settings.unanswered_tag) {
     try {
@@ -6454,33 +7591,68 @@ client.on('messageCreate', async message => {
 
   const settings = getSettings(message.guildId)
 
-  if (!settings || !settings.unanswered_tag) return
-  if (message.channel.parentId !== settings.forum_id) return
+  if (!settings || message.channel.parentId !== settings.forum_id) return
 
-  try {
-    const currentTags = message.channel.appliedTags
+  const now = Date.now()
+  db.prepare(
+    `INSERT OR IGNORE INTO thread_tracking (thread_id, guild_id, created_at, thread_name, message_count, last_message_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(
+    message.channel.id,
+    message.guildId,
+    message.channel.createdTimestamp || now,
+    message.channel.name || null,
+    message.channel.messageCount || 0,
+    now
+  )
+  db.prepare(
+    `UPDATE thread_tracking
+     SET thread_name = COALESCE(?, thread_name),
+         message_count = MAX(COALESCE(message_count, 0) + 1, ?),
+         last_message_at = ?
+     WHERE thread_id = ?`
+  ).run(
+    message.channel.name || null,
+    message.channel.messageCount || 0,
+    now,
+    message.channel.id
+  )
+  db.prepare(
+    'INSERT INTO thread_message_events (thread_id, guild_id, user_id, created_at) VALUES (?, ?, ?, ?)'
+  ).run(message.channel.id, message.guildId, message.author.id, now)
 
-    // Only remove unanswered tag if:
-    // 1. The thread has the unanswered tag
-    // 2. The message is NOT from the thread owner (OP)
-    if (
-      currentTags.includes(settings.unanswered_tag) &&
-      message.author.id !== message.channel.ownerId
-    ) {
-      const newTags = currentTags.filter(tag => tag !== settings.unanswered_tag)
-      await message.channel.setAppliedTags(newTags)
-      // Reset escalation so if thread goes unanswered again it can re-escalate
-      db.prepare(
-        'UPDATE thread_tracking SET escalation_sent = 0 WHERE thread_id = ?'
-      ).run(message.channel.id)
-      logAction(
-        message.guildId,
-        'ANSWERED',
-        `Removed unanswered tag from: ${message.channel.name}`
-      )
+  if (settings.unanswered_tag) {
+    try {
+      const currentTags = message.channel.appliedTags
+
+      // Only remove unanswered tag if:
+      // 1. The thread has the unanswered tag
+      // 2. The message is NOT from the thread owner (OP)
+      if (
+        currentTags.includes(settings.unanswered_tag) &&
+        message.author.id !== message.channel.ownerId
+      ) {
+        const newTags = currentTags.filter(tag => tag !== settings.unanswered_tag)
+        await message.channel.setAppliedTags(newTags)
+        // Reset escalation so if thread goes unanswered again it can re-escalate
+        db.prepare(
+          'UPDATE thread_tracking SET escalation_sent = 0 WHERE thread_id = ?'
+        ).run(message.channel.id)
+        logAction(
+          message.guildId,
+          'ANSWERED',
+          `Removed unanswered tag from: ${message.channel.name}`,
+          message.author.id,
+          message.author.username,
+          message.author.displayAvatarURL(),
+          null,
+          message.channel.id,
+          message.id
+        )
+      }
+    } catch (e) {
+      console.error('Error removing unanswered tag:', e)
     }
-  } catch (e) {
-    console.error('Error removing unanswered tag:', e)
   }
 
   // Track first helper response time — only count if under 24 hours (avoids stale warning skew)
