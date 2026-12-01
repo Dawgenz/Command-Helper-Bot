@@ -1085,7 +1085,10 @@ app.get('/', async (req, res) => {
             <div class="max-w-md w-full">
                 <div class="text-center mb-8">
                     <div class="inline-block p-4 rounded-full bg-[#FFAA00]/10 border-2 border-[#FFAA00] shadow-[0_0_20px_rgba(255,170,0,0.3)] mb-4 animate-pulse">
-                        <img src="${client.user.displayAvatarURL()}" class="w-16 h-16 rounded-full">
+                        <img src="${
+                          client.user?.displayAvatarURL() ||
+                          'https://cdn.discordapp.com/embed/avatars/0.png'
+                        }" class="w-16 h-16 rounded-full">
                     </div>
                     <h1 class="text-4xl font-black tracking-tighter text-white uppercase">Impulse <span class="text-[#FFAA00]">OS</span></h1>
                     <p class="text-slate-500 text-[10px] mt-2 uppercase tracking-[0.2em]">Improving Quality of Life and More!</p>
@@ -1115,6 +1118,13 @@ app.get('/', async (req, res) => {
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
                             </svg>
                             Add Bot to Server
+                        </a>
+
+                        <a href="/commands" class="w-full text-center bg-slate-900/90 hover:bg-slate-800 text-slate-200 py-3 rounded-xl font-bold text-xs uppercase tracking-widest transition-all border border-slate-700 hover:border-slate-500 block flex items-center justify-center gap-2">
+                            <svg class="w-4 h-4 text-[#FFAA00]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                            </svg>
+                            View Command List
                         </a>
                     </div>
                     
