@@ -1334,7 +1334,7 @@ app.get('/', async (req, res) => {
             <div class="mb-10">
                 <div class="flex items-center justify-between mb-6">
                     <h2 class="text-xl font-black text-white uppercase tracking-tight">Managed Servers</h2>
-                    <a href="/threads" class="text-[#FFAA00] text-[9px] font-black tracking-widest hover:underline uppercase">View All →</a>
+                    <a href="/metrics" class="text-[#FFAA00] text-[9px] font-black tracking-widest hover:underline uppercase">View All →</a>
                 </div>
                 <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                     ${authorizedGuilds
@@ -1507,14 +1507,23 @@ app.get('/', async (req, res) => {
                                 <p class="text-[9px] text-slate-600">Built for Gups Command Central • Powered by Discord.js</p>
                             </div>
                         </div>
-                        <a href="https://discord.com/users/809204882997248091" 
-                          target="_blank"
-                          class="flex items-center gap-2 bg-rose-900/30 hover:bg-rose-900/50 border border-rose-800/50 text-rose-300 px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all">
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
-                            </svg>
-                            Report a Bug
-                        </a>
+                        <div class="flex items-center gap-3 flex-wrap justify-center">
+                            <a href="/commands"
+                              class="flex items-center gap-2 bg-[#FFAA00]/10 hover:bg-[#FFAA00] border border-[#FFAA00]/30 text-[#FFAA00] hover:text-black px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all">
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+                                </svg>
+                                Command List
+                            </a>
+                            <a href="https://discord.com/users/809204882997248091" 
+                              target="_blank"
+                              class="flex items-center gap-2 bg-rose-900/30 hover:bg-rose-900/50 border border-rose-800/50 text-rose-300 px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all">
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+                                </svg>
+                                Report a Bug
+                            </a>
+                        </div>
                     </div>
                 </div>
             </footer>
@@ -5143,6 +5152,122 @@ app.get('/metrics', async (req, res) => {
         </script>
         </body></html>
     `)
+})
+
+app.get('/commands', (req, res) => {
+  const isOwner = req.isAuthenticated() && req.user?.id === process.env.ADMIN_DISCORD_ID
+
+  const sections = [
+    {
+      title: 'Thread & General Commands',
+      badge: 'Everyone / Thread OP',
+      badgeClass: 'text-emerald-400 border-emerald-500/20 bg-emerald-500/10',
+      commands: [
+        { name: '/info', usage: '/info', desc: 'Shows bot configuration, forum channel, helper roles, active timers, and tags for this server.' },
+        { name: '/resolved', usage: '/resolved', desc: 'Marks the current thread as resolved and schedules an automatic lock in 30 minutes. (Thread OP, Helpers, Admins)' },
+        { name: '/cancel', usage: '/cancel', desc: 'Cancels a pending 30-minute lock timer or resets a 24-day inactivity warning. (Thread OP, Helpers, Admins)' },
+        { name: '/link', usage: '/link url:<url>', desc: 'Attaches a URL to your thread so members can react with 🔗 on the starter post to get it via DM. (Thread OP only)' },
+        { name: '/removelink', usage: '/removelink', desc: 'Removes the attached link and 🔗 reaction from the current thread. (Thread OP, Helpers, Admins)' },
+        { name: '/snippet', usage: '/snippet name:<name>', desc: 'Sends a saved reusable embed snippet created on the dashboard.' },
+        { name: '/icr', usage: '/icr opponent:@user', desc: 'Challenges another member to Impulse / Chain / Repeat (Command Block Rock-Paper-Scissors).' },
+        { name: '/hangman', usage: '/hangman', desc: 'Starts an interactive Bedrock Command Hangman game with buttons and an optional Hint button.' }
+      ]
+    },
+    {
+      title: 'Helper & Moderation Commands',
+      badge: 'Helpers / Staff',
+      badgeClass: 'text-[#FFAA00] border-[#FFAA00]/20 bg-[#FFAA00]/10',
+      commands: [
+        { name: '/duplicate', usage: '/duplicate link:<url>', desc: 'Tags the thread as Duplicate, posts the original thread link, and locks it immediately. (Helpers, Admins)' },
+        { name: '/reactmessage', usage: '/reactmessage user:<@user> count:<num> reaction:<emoji> message:<text>', desc: 'Sets an auto-reply trigger when a user’s message reaches a reaction threshold. (Manage Messages, Helpers, Admins)' },
+        { name: '/blockuser', usage: '/blockuser user:<@user> [reason]', desc: 'Blocks a user from using Impulse Bot commands in this server. (Manage Messages, Helpers, Admins)' },
+        { name: '/unblockuser', usage: '/unblockuser user:<@user>', desc: 'Unblocks a previously blocked or suspended user in this server. (Manage Messages, Helpers, Admins)' },
+        { name: '/suspend', usage: '/suspend user:<@user> duration:<1h|30m|7d|permanent> [reason]', desc: 'Temporarily or permanently suspends a user from bot commands in this server. (Manage Server, Helpers)' },
+        { name: '/unsuspend', usage: '/unsuspend user:<@user>', desc: 'Lifts an active suspension in this server. (Manage Server, Helpers)' }
+      ]
+    },
+    {
+      title: 'Server Admin Commands',
+      badge: 'Administrator',
+      badgeClass: 'text-sky-400 border-sky-500/20 bg-sky-500/10',
+      commands: [
+        { name: '/setup', usage: '/setup forum:<#channel> helper_roles:<ids> resolved_tag:<tag> duplicate_tag:<tag> [unanswered_tag] [audit_channel]', desc: 'Configures the support forum, helper roles, forum tags (by ID or name), and optional audit log channel.' },
+        { name: '/closethreads', usage: '/closethreads days:<num> [warn] [dry_run]', desc: 'Bulk-closes active forum threads older than X days, with optional warning embeds and dry-run preview.' }
+      ]
+    }
+  ]
+
+  if (isOwner) {
+    sections.push({
+      title: 'Bot Owner Commands',
+      badge: 'Owner Only',
+      badgeClass: 'text-rose-400 border-rose-500/20 bg-rose-500/10',
+      commands: [
+        { name: '/globalban', usage: '/globalban user:<@user> [reason]', desc: 'Globally blacklists a user from Impulse Bot across every server.' },
+        { name: '/globalunban', usage: '/globalunban user:<@user>', desc: 'Removes a user from the global blacklist.' }
+      ]
+    })
+  }
+
+  res.send(`
+    <html>
+    ${getHead('Impulse | Command Reference')}
+    <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6 md:p-8">
+        <div class="max-w-5xl mx-auto">
+            ${req.isAuthenticated() ? getNav('overview', req.user) : `
+                <div class="flex items-center justify-between mb-10">
+                    <div class="flex items-center gap-3">
+                        <img src="${client.user?.displayAvatarURL() || 'https://cdn.discordapp.com/embed/avatars/0.png'}" class="w-10 h-10 rounded-xl border border-[#FFAA00]/30">
+                        <div>
+                            <h1 class="text-lg font-black text-white uppercase tracking-tighter leading-none">Impulse</h1>
+                            <p class="text-[8px] font-bold text-[#FFAA00] uppercase tracking-[0.25em]">Command Reference</p>
+                        </div>
+                    </div>
+                    <a href="/" class="text-[10px] font-black uppercase tracking-widest text-[#FFAA00] border border-[#FFAA00]/30 px-4 py-2 rounded-xl hover:bg-[#FFAA00] hover:text-black transition">← Back to Dashboard</a>
+                </div>
+            `}
+
+            <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
+                <div>
+                    <h1 class="text-3xl font-black text-white uppercase tracking-tighter">Command <span class="text-[#FFAA00]">Reference</span></h1>
+                    <p class="text-xs text-slate-500 uppercase font-bold tracking-widest">All available slash commands & permissions</p>
+                </div>
+                <a href="/" class="text-[10px] font-black text-slate-400 uppercase tracking-widest hover:text-white transition">← Back to Overview</a>
+            </div>
+
+            <div class="space-y-8">
+                ${sections
+                  .map(
+                    sec => `
+                    <div class="bg-slate-900/40 border border-slate-800 rounded-2xl overflow-hidden">
+                        <div class="p-5 border-b border-slate-800 bg-slate-900/30 flex items-center justify-between gap-3">
+                            <h2 class="text-sm font-black text-white uppercase tracking-tight">${sec.title}</h2>
+                            <span class="text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-lg border ${sec.badgeClass}">${sec.badge}</span>
+                        </div>
+                        <div class="divide-y divide-slate-800/50">
+                            ${sec.commands
+                              .map(
+                                cmd => `
+                                <div class="p-4 sm:p-5 hover:bg-white/5 transition">
+                                    <div class="flex flex-wrap items-center gap-2.5 mb-1.5">
+                                        <span class="text-sm font-black text-[#FFAA00] mono">${cmd.name}</span>
+                                        <code class="text-[10px] text-slate-400 bg-slate-950 px-2.5 py-0.5 rounded border border-slate-800 mono">${sanitize(cmd.usage)}</code>
+                                    </div>
+                                    <p class="text-xs text-slate-300 leading-relaxed">${cmd.desc}</p>
+                                </div>
+                            `
+                              )
+                              .join('')}
+                        </div>
+                    </div>
+                `
+                  )
+                  .join('')}
+            </div>
+        </div>
+    </body>
+    </html>
+  `)
 })
 
 app.use((req, res) => {
