@@ -54,6 +54,8 @@ const {
   Partials
 } = require('discord.js')
 const Database = require('better-sqlite3')
+const path = require('path')
+const fs = require('fs')
 const express = require('express')
 const cookieParser = require('cookie-parser')
 const passport = require('passport')
@@ -65,6 +67,10 @@ const db = new Database('database.db')
 db.pragma('journal_mode = WAL')
 const app = express()
 app.set('trust proxy', 1)
+app.use(
+  '/assets',
+  express.static(path.join(__dirname, 'assets'), { maxAge: '7d' })
+)
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -677,6 +683,56 @@ function sanitize (str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;')
+}
+
+const STICKER_PACK_LABELS = {
+  'minecraft-vanilla': 'MC Vanilla',
+  'minecraft-cats': 'MC Cats',
+  cats: 'Cats',
+  'server-tags': 'Server Tags',
+  'minecraft-emoticons': 'MC Effects',
+  'utility-icons': 'Utility'
+}
+
+function getStickerPacks () {
+  const baseDir = path.join(__dirname, 'assets', 'stickers')
+  if (!fs.existsSync(baseDir)) return []
+  return fs
+    .readdirSync(baseDir, { withFileTypes: true })
+    .filter(d => d.isDirectory())
+    .map(dir => {
+      const files = fs
+        .readdirSync(path.join(baseDir, dir.name))
+        .filter(f => /\.(png|gif|webp)$/i.test(f))
+        .sort()
+      return {
+        id: dir.name,
+        label: STICKER_PACK_LABELS[dir.name] || dir.name,
+        items: files.map(f => ({
+          name: f.replace(/^\d+[-_]?/, '').replace(/\.[^.]+$/, ''),
+          url: `/assets/stickers/${dir.name}/${f}`
+        }))
+      }
+    })
+    .filter(p => p.items.length > 0)
+}
+
+function renderBadge (badge, sizeClass = 'w-5 h-5') {
+  if (!badge) return ''
+  if (/^\/assets\/stickers\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(badge)) {
+    return `<img src="${sanitize(badge)}" alt="badge" class="${sizeClass} inline-block object-contain align-middle">`
+  }
+  return `<span class="text-base align-middle">${sanitize(badge)}</span>`
+}
+
+function renderRankMedal (index, sizeClass = 'w-6 h-6') {
+  if (index === 0)
+    return `<img src="/assets/ranks/1st.png" alt="1st" class="${sizeClass} object-contain drop-shadow">`
+  if (index === 1)
+    return `<img src="/assets/ranks/2nd.png" alt="2nd" class="${sizeClass} object-contain drop-shadow">`
+  if (index === 2)
+    return `<img src="/assets/ranks/3rd.png" alt="3rd" class="${sizeClass} object-contain drop-shadow">`
+  return ''
 }
 
 function parseDuration (str) {
@@ -3916,8 +3972,20 @@ app.get('/metrics/leaderboard', async (req, res) => {
     }
   ]
 
+  const solidPresets = [
+    { label: 'Obsidian', value: '#1e293b' },
+    { label: 'Midnight', value: '#0f172a' },
+    { label: 'Amber', value: '#b45309' },
+    { label: 'Crimson', value: '#991b1b' },
+    { label: 'Emerald', value: '#065f46' },
+    { label: 'Cobalt', value: '#1e40af' },
+    { label: 'Amethyst', value: '#5b21b6' },
+    { label: 'Rose', value: '#9d174d' }
+  ]
+
+  const stickerPacks = getStickerPacks()
+
   const badgeOptions = [
-    { label: 'None', value: '' },
     { label: 'Star', value: '⭐' },
     { label: 'Fire', value: '🔥' },
     { label: 'Crown', value: '👑' },
@@ -3931,8 +3999,7 @@ app.get('/metrics/leaderboard', async (req, res) => {
     { label: 'Robot', value: '🤖' },
     { label: 'Alien', value: '👾' },
     { label: 'Ninja', value: '🥷' },
-    { label: 'Wizard', value: '🧙' },
-    { label: 'Custom', value: 'custom' }
+    { label: 'Wizard', value: '🧙' }
   ]
 
   const animationOptions = [
@@ -4012,50 +4079,103 @@ app.get('/metrics/leaderboard', async (req, res) => {
                         </div>
 
                         <div>
-                            <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2 block">Badge</label>
-                            <div class="grid grid-cols-5 gap-1.5 mb-2">
-                                ${badgeOptions
-                                  .filter(b => b.value !== 'custom')
+                            <div class="flex items-center justify-between mb-2">
+                                <label class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Sticker / Badge</label>
+                                <button type="button" onclick="setBadge('')" class="text-[9px] font-black uppercase text-slate-500 hover:text-rose-400 transition cursor-pointer">Clear Badge</button>
+                            </div>
+                            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2 mb-2">
+                                ${stickerPacks
                                   .map(
-                                    b => `
-                                    <button type="button" onclick="setBadge('${
-                                      b.value
-                                    }')"
-                                        title="${b.label}"
-                                        class="badge-btn h-9 rounded-lg border-2 text-lg flex items-center justify-center transition cursor-pointer
-                                               ${
-                                                 (myProfile?.badge || '') ===
-                                                 b.value
-                                                   ? 'border-[#FFAA00] bg-[#FFAA00]/10'
-                                                   : 'border-slate-800 bg-slate-900/40 hover:border-slate-600'
-                                               }"
-                                        data-value="${b.value}">
-                                        ${
-                                          b.value ||
-                                          '<span class="text-slate-600 text-xs font-bold">∅</span>'
-                                        }
-                                    </button>
+                                    (pack, idx) => `
+                                    <button type="button" onclick="switchStickerTab('${pack.id}')" data-tab="${pack.id}"
+                                        class="sticker-tab shrink-0 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider border transition cursor-pointer ${
+                                          idx === 0
+                                            ? 'bg-[#FFAA00] text-black border-[#FFAA00]'
+                                            : 'bg-slate-900/60 text-slate-400 border-slate-800 hover:text-white'
+                                        }">${sanitize(pack.label)}</button>
                                 `
                                   )
                                   .join('')}
+                                <button type="button" onclick="switchStickerTab('emoji')" data-tab="emoji"
+                                    class="sticker-tab shrink-0 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider border transition cursor-pointer ${
+                                      stickerPacks.length === 0
+                                        ? 'bg-[#FFAA00] text-black border-[#FFAA00]'
+                                        : 'bg-slate-900/60 text-slate-400 border-slate-800 hover:text-white'
+                                    }">Emojis</button>
                             </div>
+
+                            ${stickerPacks
+                              .map(
+                                (pack, idx) => `
+                                <div id="sticker-panel-${pack.id}" class="sticker-panel ${
+                                  idx === 0 ? '' : 'hidden'
+                                } grid grid-cols-6 sm:grid-cols-8 gap-1.5 max-h-40 overflow-y-auto p-2 bg-slate-950/70 rounded-xl border border-slate-800">
+                                    ${pack.items
+                                      .map(
+                                        item => `
+                                        <button type="button" onclick="setBadge('${item.url}')" title="${sanitize(
+                                          item.name
+                                        )}"
+                                            class="badge-btn h-10 rounded-lg border-2 flex items-center justify-center transition cursor-pointer p-1 ${
+                                              (myProfile?.badge || '') ===
+                                              item.url
+                                                ? 'border-[#FFAA00] bg-[#FFAA00]/15'
+                                                : 'border-slate-800/80 bg-slate-900/40 hover:border-slate-600'
+                                            }"
+                                            data-value="${item.url}">
+                                            <img src="${item.url}" alt="${sanitize(
+                                          item.name
+                                        )}" loading="lazy" class="w-7 h-7 object-contain">
+                                        </button>
+                                    `
+                                      )
+                                      .join('')}
+                                </div>
+                            `
+                              )
+                              .join('')}
+
+                            <div id="sticker-panel-emoji" class="sticker-panel ${
+                              stickerPacks.length === 0 ? '' : 'hidden'
+                            } p-2.5 bg-slate-950/70 rounded-xl border border-slate-800 space-y-2">
+                                <div class="grid grid-cols-7 gap-1.5">
+                                    ${badgeOptions
+                                      .map(
+                                        b => `
+                                        <button type="button" onclick="setBadge('${
+                                          b.value
+                                        }')" title="${b.label}"
+                                            class="badge-btn h-9 rounded-lg border-2 text-lg flex items-center justify-center transition cursor-pointer ${
+                                              (myProfile?.badge || '') ===
+                                              b.value
+                                                ? 'border-[#FFAA00] bg-[#FFAA00]/15'
+                                                : 'border-slate-800 bg-slate-900/40 hover:border-slate-600'
+                                            }"
+                                            data-value="${b.value}">${b.value}</button>
+                                    `
+                                      )
+                                      .join('')}
+                                </div>
+                                <div class="flex items-center gap-2 pt-1">
+                                    <input type="text" id="customBadgeInput" maxlength="8" placeholder="Or paste any emoji..."
+                                        class="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white focus:border-[#FFAA00] outline-none">
+                                    <button type="button" onclick="setBadge(document.getElementById('customBadgeInput').value)"
+                                        class="text-[10px] font-black uppercase text-[#FFAA00] border border-[#FFAA00]/30 px-3 py-1.5 rounded-lg hover:bg-[#FFAA00]/10 transition cursor-pointer">Use</button>
+                                </div>
+                            </div>
+
                             <input type="hidden" name="badge" id="badgeInput" value="${sanitize(
                               myProfile?.badge || ''
                             )}">
-                            <div class="flex items-center gap-2 mt-1">
-                                <input type="text" id="customBadgeInput" maxlength="4" placeholder="Or type any emoji..."
-                                    class="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white focus:border-[#FFAA00] outline-none">
-                                <button type="button" onclick="setBadge(document.getElementById('customBadgeInput').value)"
-                                    class="text-[9px] font-black uppercase text-[#FFAA00] border border-[#FFAA00]/30 px-3 py-1.5 rounded-lg hover:bg-[#FFAA00]/10 transition">Use</button>
-                            </div>
                         </div>
 
-                        <div>
-                            <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2 block">Banner Style</label>
-                            <div class="grid grid-cols-8 gap-1.5 mb-3">
+                        <div class="space-y-2.5">
+                            <label class="text-[10px] font-black text-slate-400 uppercase tracking-widest block">Banner Style</label>
+                            <p class="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Gradients</p>
+                            <div class="grid grid-cols-6 sm:grid-cols-8 gap-1.5">
                                 ${gradientPresets
                                   .map(
-                                    (g, idx) => `
+                                    g => `
                                     <button type="button" onclick="setGradient('${
                                       g.value
                                     }')"
@@ -4063,8 +4183,8 @@ app.get('/metrics/leaderboard', async (req, res) => {
                                                ${
                                                  (myProfile?.banner_gradient ||
                                                    '') === g.value
-                                                   ? 'border-white scale-110'
-                                                   : 'border-transparent hover:border-white/40 hover:scale-105'
+                                                   ? 'border-white scale-105'
+                                                   : 'border-transparent hover:border-white/40'
                                                }"
                                         style="background: ${g.value}" title="${
                                       g.label
@@ -4073,10 +4193,59 @@ app.get('/metrics/leaderboard', async (req, res) => {
                                   )
                                   .join('')}
                             </div>
-                            <input type="hidden" name="banner_gradient" id="bannerGradientInput" value="${
+
+                            <p class="text-[9px] font-bold text-slate-500 uppercase tracking-wider pt-1">Solid Colors</p>
+                            <div class="grid grid-cols-8 gap-1.5">
+                                ${solidPresets
+                                  .map(
+                                    s => `
+                                    <button type="button" onclick="setGradient('${
+                                      s.value
+                                    }')"
+                                        class="gradient-btn h-7 rounded-lg border-2 transition cursor-pointer
+                                               ${
+                                                 (myProfile?.banner_gradient ||
+                                                   '') === s.value
+                                                   ? 'border-white scale-105'
+                                                   : 'border-transparent hover:border-white/40'
+                                               }"
+                                        style="background: ${s.value}" title="${
+                                      s.label
+                                    }" data-value="${s.value}"></button>
+                                `
+                                  )
+                                  .join('')}
+                            </div>
+
+                            <div class="p-3 bg-slate-950/70 rounded-xl border border-slate-800 space-y-2">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Custom Banner Builder</span>
+                                    <div class="flex gap-1">
+                                        <button type="button" id="modeSolidBtn" onclick="setBannerMode('solid')" class="text-[9px] font-black uppercase px-2 py-0.5 rounded bg-slate-800 text-slate-300 hover:text-white cursor-pointer">Solid</button>
+                                        <button type="button" id="modeGradBtn" onclick="setBannerMode('gradient')" class="text-[9px] font-black uppercase px-2 py-0.5 rounded bg-[#FFAA00] text-black cursor-pointer">Gradient</button>
+                                    </div>
+                                </div>
+                                <div id="customSolidRow" class="hidden flex items-center gap-3">
+                                    <input type="color" id="customSolidColor" value="#1e293b" oninput="applyCustomSolid()" class="w-9 h-8 rounded cursor-pointer bg-transparent border-0">
+                                    <span class="text-xs text-slate-400 font-mono" id="customSolidHex">#1E293B</span>
+                                </div>
+                                <div id="customGradRow" class="flex flex-wrap items-center gap-2">
+                                    <input type="color" id="gradColor1" value="#ffaa00" oninput="applyCustomGradient()" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0" title="Start Color">
+                                    <span class="text-slate-500 text-xs">→</span>
+                                    <input type="color" id="gradColor2" value="#ea580c" oninput="applyCustomGradient()" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0" title="End Color">
+                                    <select id="gradAngle" onchange="applyCustomGradient()" class="ml-auto bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[10px] font-bold text-white outline-none">
+                                        <option value="135deg">Diagonal ↘</option>
+                                        <option value="90deg">Horizontal →</option>
+                                        <option value="180deg">Vertical ↓</option>
+                                        <option value="45deg">Diagonal ↗</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <input type="hidden" name="banner_gradient" id="bannerGradientInput" value="${sanitize(
                               myProfile?.banner_gradient ||
-                              'linear-gradient(135deg, #1e293b, #0f172a)'
-                            }">
+                                'linear-gradient(135deg, #1e293b, #0f172a)'
+                            )}">
                         </div>
 
                         <div class="grid grid-cols-2 gap-3">
@@ -4129,13 +4298,14 @@ app.get('/metrics/leaderboard', async (req, res) => {
                                       req.user.id
                                     )}" class="w-12 h-12 rounded-full border-2 border-slate-900">
                                     <div class="mt-5">
-                                        <p class="text-sm font-black text-white" id="previewName">${sanitize(
+                                        <p class="text-base font-black text-white flex items-center gap-2" id="previewName"><span>${sanitize(
                                           myProfile?.display_name ||
                                             resolveUserName(req.user.id)
-                                        )} <span id="previewBadge" class="text-base">${sanitize(
-                    myProfile?.badge || ''
-                  )}</span></p>
-                                        <p class="text-[10px] text-slate-500 italic" id="previewBio">${sanitize(
+                                        )}</span> <span id="previewBadge" class="inline-flex items-center">${renderBadge(
+                                          myProfile?.badge || '',
+                                          'w-6 h-6'
+                                        )}</span></p>
+                                        <p class="text-xs text-slate-400 italic mt-0.5" id="previewBio">${sanitize(
                                           myProfile?.bio || ''
                                         )}</p>
                                     </div>
@@ -4169,7 +4339,7 @@ app.get('/metrics/leaderboard', async (req, res) => {
                     const displayName = r.profile?.display_name || r.name
                     const anim = r.profile?.banner_animation || 'none'
                     const animClass = anim !== 'none' ? `anim-${anim}` : ''
-                    const medals = ['🥇', '🥈', '🥉']
+                    const rankMedal = renderRankMedal(i, 'w-7 h-7')
                     const isMe = r.uid === req.user.id
                     return `
                     <div class="rounded-2xl overflow-hidden border transition ${
@@ -4177,32 +4347,30 @@ app.get('/metrics/leaderboard', async (req, res) => {
                         ? 'border-[#FFAA00]/40'
                         : 'border-slate-800 hover:border-slate-700'
                     } ${anim === 'glow' ? 'anim-glow' : ''} ${animClass}">
-                        <div class="card-banner h-10 w-full" style="background: ${gradient}"></div>
-                        <div class="bg-slate-900/60 px-5 pb-4 pt-0 flex items-center justify-between">
-                            <div class="flex items-center gap-4 -mt-5">
+                        <div class="card-banner h-12 w-full" style="background: ${sanitize(
+                          gradient
+                        )}"></div>
+                        <div class="bg-slate-900/70 px-5 pb-4 pt-0 flex items-center justify-between gap-4">
+                            <div class="flex items-center gap-4 -mt-6 min-w-0">
                                 <div class="relative shrink-0">
                                     <img src="${
                                       r.avatar
-                                    }" class="w-12 h-12 rounded-full border-2 border-slate-900">
-                                    <span class="absolute -top-1 -right-1 text-sm">${
-                                      medals[i] || ''
-                                    }</span>
+                                    }" class="w-14 h-14 rounded-full border-2 border-slate-900">
+                                    ${
+                                      rankMedal
+                                        ? `<span class="absolute -top-2 -right-2">${rankMedal}</span>`
+                                        : ''
+                                    }
                                 </div>
-                                <div class="mt-5">
-                                    <div class="flex items-center gap-2">
-                                        <p class="text-sm font-black text-white">${sanitize(
+                                <div class="mt-6 min-w-0">
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <p class="text-base font-black text-white truncate">${sanitize(
                                           displayName
                                         )}</p>
-                                        ${
-                                          badge
-                                            ? `<span class="text-base">${sanitize(
-                                                badge
-                                              )}</span>`
-                                            : ''
-                                        }
+                                        ${renderBadge(badge, 'w-6 h-6')}
                                         ${
                                           i >= 3
-                                            ? `<span class="text-[9px] font-black text-slate-600">#${
+                                            ? `<span class="text-xs font-black text-slate-500">#${
                                                 i + 1
                                               }</span>`
                                             : ''
@@ -4210,19 +4378,19 @@ app.get('/metrics/leaderboard', async (req, res) => {
                                     </div>
                                     ${
                                       r.profile?.bio
-                                        ? `<p class="text-[10px] text-slate-500 italic">${sanitize(
+                                        ? `<p class="text-xs text-slate-400 italic mt-0.5 truncate">${sanitize(
                                             r.profile.bio
                                           )}</p>`
                                         : ''
                                     }
                                 </div>
                             </div>
-                            <div class="mt-5 flex items-center gap-4">
+                            <div class="mt-6 flex items-center gap-4 shrink-0">
                                 <div class="text-right">
-                                    <p class="text-2xl font-black" style="color: ${accentColor}">${
-                      r.count
-                    }</p>
-                                    <p class="text-[8px] text-slate-600 uppercase font-bold">first responses</p>
+                                    <p class="text-2xl sm:text-3xl font-black leading-none" style="color: ${sanitize(
+                                      accentColor
+                                    )}">${r.count}</p>
+                                    <p class="text-[10px] text-slate-500 uppercase font-bold mt-1">first responses</p>
                                 </div>
                                 <div class="w-20 bg-slate-800 rounded-full h-2 hidden md:block">
                                     <div class="h-2 rounded-full transition-all" style="width: ${Math.round(
@@ -4247,6 +4415,17 @@ app.get('/metrics/leaderboard', async (req, res) => {
         </div>
 
         <script>
+            function switchStickerTab(tabId) {
+                document.querySelectorAll('.sticker-panel').forEach(p => p.classList.add('hidden'));
+                const target = document.getElementById('sticker-panel-' + tabId);
+                if (target) target.classList.remove('hidden');
+                document.querySelectorAll('.sticker-tab').forEach(btn => {
+                    const active = btn.dataset.tab === tabId;
+                    btn.className = 'sticker-tab shrink-0 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider border transition cursor-pointer ' +
+                        (active ? 'bg-[#FFAA00] text-black border-[#FFAA00]' : 'bg-slate-900/60 text-slate-400 border-slate-800 hover:text-white');
+                });
+            }
+
             function setGradient(gradient) {
                 document.getElementById('bannerGradientInput').value = gradient;
                 document.getElementById('previewBanner').style.background = gradient;
@@ -4254,20 +4433,52 @@ app.get('/metrics/leaderboard', async (req, res) => {
                 document.querySelectorAll('.gradient-btn').forEach(btn => {
                     const isSelected = btn.dataset.value === gradient;
                     btn.classList.toggle('border-white', isSelected);
-                    btn.classList.toggle('scale-110', isSelected);
+                    btn.classList.toggle('scale-105', isSelected);
                     btn.classList.toggle('border-transparent', !isSelected);
                 });
             }
 
+            function setBannerMode(mode) {
+                const isSolid = mode === 'solid';
+                document.getElementById('customSolidRow').classList.toggle('hidden', !isSolid);
+                document.getElementById('customGradRow').classList.toggle('hidden', isSolid);
+                document.getElementById('modeSolidBtn').className = 'text-[9px] font-black uppercase px-2 py-0.5 rounded cursor-pointer ' +
+                    (isSolid ? 'bg-[#FFAA00] text-black' : 'bg-slate-800 text-slate-300 hover:text-white');
+                document.getElementById('modeGradBtn').className = 'text-[9px] font-black uppercase px-2 py-0.5 rounded cursor-pointer ' +
+                    (!isSolid ? 'bg-[#FFAA00] text-black' : 'bg-slate-800 text-slate-300 hover:text-white');
+                if (isSolid) applyCustomSolid();
+                else applyCustomGradient();
+            }
+
+            function applyCustomSolid() {
+                const c = document.getElementById('customSolidColor').value;
+                document.getElementById('customSolidHex').textContent = c.toUpperCase();
+                setGradient(c);
+            }
+
+            function applyCustomGradient() {
+                const c1 = document.getElementById('gradColor1').value;
+                const c2 = document.getElementById('gradColor2').value;
+                const angle = document.getElementById('gradAngle').value;
+                setGradient('linear-gradient(' + angle + ', ' + c1 + ', ' + c2 + ')');
+            }
+
             function setBadge(val) {
-                if (!val && val !== '') return;
+                if (val === undefined || val === null) return;
                 document.getElementById('badgeInput').value = val;
-                document.getElementById('previewBadge').textContent = val;
+                const previewBadge = document.getElementById('previewBadge');
+                if (!val) {
+                    previewBadge.innerHTML = '';
+                } else if (val.startsWith('/assets/stickers/')) {
+                    previewBadge.innerHTML = '<img src="' + val + '" alt="badge" class="w-6 h-6 inline-block object-contain align-middle">';
+                } else {
+                    previewBadge.textContent = val;
+                }
                 // Update selected state on badge buttons
                 document.querySelectorAll('.badge-btn').forEach(btn => {
                     const isSelected = btn.dataset.value === val;
                     btn.classList.toggle('border-[#FFAA00]', isSelected);
-                    btn.classList.toggle('bg-[#FFAA00]/10', isSelected);
+                    btn.classList.toggle('bg-[#FFAA00]/15', isSelected);
                     btn.classList.toggle('border-slate-800', !isSelected);
                 });
             }
@@ -4280,8 +4491,8 @@ app.get('/metrics/leaderboard', async (req, res) => {
             const previewCard = document.getElementById('cardPreview');
 
             if (nameInput) nameInput.addEventListener('input', e => {
-                const node = document.getElementById('previewName').childNodes[0];
-                if (node) node.textContent = e.target.value || 'Your Name';
+                const span = document.getElementById('previewName').querySelector('span');
+                if (span) span.textContent = e.target.value || 'Your Name';
             });
             if (bioInput) bioInput.addEventListener('input', e => {
                 document.getElementById('previewBio').textContent = e.target.value;
@@ -4327,6 +4538,26 @@ app.post(
       return res.redirect(`/metrics/leaderboard?guild=${guild || ''}`)
     }
 
+    const cleanBadge =
+      typeof badge === 'string' &&
+      /^\/assets\/stickers\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(badge)
+        ? badge
+        : (badge || '').trim().slice(0, 16)
+
+    const validBanner =
+      typeof banner_gradient === 'string' &&
+      (/^\#[0-9a-fA-F]{6}$/.test(banner_gradient.trim()) ||
+        /^linear-gradient\(\s*\d{1,3}deg\s*(?:,\s*#[0-9a-fA-F]{6}\s*)+\)$/.test(
+          banner_gradient.trim()
+        ))
+        ? banner_gradient.trim()
+        : 'linear-gradient(135deg, #1e293b, #0f172a)'
+
+    const validColor =
+      typeof banner_color === 'string' && /^#[0-9a-fA-F]{6}$/.test(banner_color)
+        ? banner_color
+        : '#FFAA00'
+
     db.prepare(
       `
         INSERT INTO helper_profiles (user_id, display_name, bio, badge, banner_gradient, banner_color, banner_animation, updated_at)
@@ -4342,11 +4573,11 @@ app.post(
     `
     ).run(
       req.user.id,
-      sanitize(display_name?.slice(0, 32) || ''),
-      sanitize(bio?.slice(0, 80) || ''),
-      sanitize(badge?.slice(0, 4) || ''),
-      banner_gradient || 'linear-gradient(135deg, #1e293b, #0f172a)',
-      banner_color || '#FFAA00',
+      (display_name || '').trim().slice(0, 32),
+      (bio || '').trim().slice(0, 80),
+      cleanBadge,
+      validBanner,
+      validColor,
       ['none', 'shimmer', 'pulse', 'glow'].includes(banner_animation)
         ? banner_animation
         : 'none',
@@ -4490,29 +4721,35 @@ app.get('/metrics', async (req, res) => {
         <div class="max-w-7xl mx-auto">
             ${getNav('metrics', req.user)}
 
-            <div class="flex items-center justify-between mb-8">
+            <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
                 <div>
                     <h1 class="text-3xl font-black text-white uppercase tracking-tighter">
                         Server <span class="text-[#FFAA00]">Metrics</span>
                     </h1>
                     <p class="text-xs text-slate-500 uppercase font-bold tracking-widest">Analytics • Response Times • Activity</p>
                 </div>
-                ${
-                  guildNames.length > 1
-                    ? `
-                <select onchange="window.location='/metrics?guild='+this.value" 
-                    class="bg-slate-900 border border-slate-700 text-white text-xs font-bold px-3 py-2 rounded-lg outline-none focus:border-[#FFAA00]">
-                    ${guildNames
-                      .map(
-                        g =>
-                          `<option value="${g.id}" ${
-                            g.id === selectedGuildId ? 'selected' : ''
-                          }>${sanitize(g.name)}</option>`
-                      )
-                      .join('')}
-                </select>`
-                    : ''
-                }
+                <div class="flex items-center gap-3 flex-wrap">
+                    <a href="/metrics/leaderboard?guild=${selectedGuildId}" class="inline-flex items-center gap-2 bg-[#FFAA00] hover:bg-[#FFC040] text-black px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition shadow-lg shadow-amber-500/10">
+                        <img src="/assets/ranks/1st.png" alt="" class="w-4 h-4 object-contain">
+                        Helper Leaderboard →
+                    </a>
+                    ${
+                      guildNames.length > 1
+                        ? `
+                    <select onchange="window.location='/metrics?guild='+this.value" 
+                        class="bg-slate-900 border border-slate-700 text-white text-xs font-bold px-3 py-2.5 rounded-xl outline-none focus:border-[#FFAA00]">
+                        ${guildNames
+                          .map(
+                            g =>
+                              `<option value="${g.id}" ${
+                                g.id === selectedGuildId ? 'selected' : ''
+                              }>${sanitize(g.name)}</option>`
+                          )
+                          .join('')}
+                    </select>`
+                        : ''
+                    }
+                </div>
             </div>
 
             <!-- Top Stats -->
@@ -4582,8 +4819,8 @@ app.get('/metrics', async (req, res) => {
                         ? `
                     <div class="mt-6">
                         <div class="flex items-center justify-between mb-3">
-                            <p class="text-[9px] font-black text-slate-500 uppercase tracking-widest">Top Responders</p>
-                            <a href="/metrics/leaderboard?guild=${selectedGuildId}" class="text-[9px] font-black text-[#FFAA00] uppercase tracking-widest hover:underline">Full Board →</a>
+                            <p class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Top Responders</p>
+                            <a href="/metrics/leaderboard?guild=${selectedGuildId}" class="text-[10px] font-black text-[#FFAA00] bg-[#FFAA00]/10 border border-[#FFAA00]/30 hover:bg-[#FFAA00] hover:text-black px-3 py-1 rounded-lg uppercase tracking-wider transition">Full Board →</a>
                         </div>
                         <div class="space-y-2">
                         ${topResponders
@@ -4594,35 +4831,30 @@ app.get('/metrics', async (req, res) => {
                               'linear-gradient(135deg, #1e293b, #0f172a)'
                             const badge = r.profile?.badge || ''
                             const bio = r.profile?.bio || ''
+                            const rankMedal = renderRankMedal(i, 'w-5 h-5')
                             return `
                             <div class="rounded-xl overflow-hidden border border-slate-800 hover:border-[#FFAA00]/30 transition group">
-                                <div class="h-8 w-full" style="background: ${gradient}"></div>
+                                <div class="h-8 w-full" style="background: ${sanitize(
+                                  gradient
+                                )}"></div>
                                 <div class="bg-slate-900/60 px-4 pb-3 pt-0 flex items-center justify-between">
                                     <div class="flex items-center gap-3 -mt-4">
                                         <div class="relative">
                                             <img src="${
                                               r.avatar
                                             }" class="w-10 h-10 rounded-full border-2 border-slate-900">
-                                            <span class="absolute -top-1 -left-1 text-[10px] font-black bg-slate-900 rounded-full w-5 h-5 flex items-center justify-center border border-slate-700 ${
-                                              i === 0
-                                                ? 'text-[#FFAA00]'
-                                                : i === 1
-                                                ? 'text-slate-400'
-                                                : i === 2
-                                                ? 'text-amber-700'
-                                                : 'text-slate-600'
-                                            }">${i + 1}</span>
+                                            ${
+                                              rankMedal
+                                                ? `<span class="absolute -top-1.5 -left-1.5">${rankMedal}</span>`
+                                                : `<span class="absolute -top-1 -left-1 text-[10px] font-black bg-slate-900 rounded-full w-5 h-5 flex items-center justify-center border border-slate-700 text-slate-500">${
+                                                    i + 1
+                                                  }</span>`
+                                            }
                                         </div>
                                         <div class="mt-4">
-                                            <p class="text-xs font-black text-white">${sanitize(
+                                            <p class="text-xs font-black text-white flex items-center gap-1.5">${sanitize(
                                               r.name
-                                            )} ${
-                              badge
-                                ? `<span class="text-sm">${sanitize(
-                                    badge
-                                  )}</span>`
-                                : ''
-                            }</p>
+                                            )} ${renderBadge(badge, 'w-4 h-4')}</p>
                                             ${
                                               bio
                                                 ? `<p class="text-[9px] text-slate-500 italic truncate max-w-[180px]">${sanitize(
