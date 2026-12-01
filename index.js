@@ -342,6 +342,43 @@ try {
 } catch (e) {
   /* exists */
 }
+try {
+  db.prepare(
+    `ALTER TABLE thread_tracking ADD COLUMN closed INTEGER DEFAULT 0`
+  ).run()
+} catch (e) {
+  /* exists */
+}
+try {
+  db.prepare(
+    `ALTER TABLE thread_tracking ADD COLUMN backfilled INTEGER DEFAULT 0`
+  ).run()
+} catch (e) {
+  /* exists */
+}
+try {
+  db.prepare(
+    `ALTER TABLE thread_tracking ADD COLUMN pre_existing INTEGER DEFAULT 0`
+  ).run()
+} catch (e) {
+  /* exists */
+}
+try {
+  db.prepare(
+    `ALTER TABLE guild_settings ADD COLUMN setup_at INTEGER`
+  ).run()
+} catch (e) {
+  /* exists */
+}
+
+db.prepare(
+  `CREATE TABLE IF NOT EXISTS user_cache (
+    user_id TEXT PRIMARY KEY,
+    username TEXT,
+    avatar TEXT,
+    updated_at INTEGER
+  )`
+).run()
 
 db.prepare(
   `CREATE TABLE IF NOT EXISTS thread_message_events (
@@ -1105,12 +1142,34 @@ function getReadableName (channelId, guildId) {
   }
 }
 
-// Resolves a Discord user ID to a display name, checking cache → audit_logs → truncated ID
+function cacheDiscordUser (user) {
+  if (!user || !user.id || user.bot) return
+  try {
+    const avatar =
+      typeof user.displayAvatarURL === 'function'
+        ? user.displayAvatarURL({ size: 64 })
+        : null
+    db.prepare(
+      `INSERT INTO user_cache (user_id, username, avatar, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         username = COALESCE(excluded.username, user_cache.username),
+         avatar = COALESCE(excluded.avatar, user_cache.avatar),
+         updated_at = excluded.updated_at`
+    ).run(user.id, user.username || null, avatar, Date.now())
+  } catch (e) {}
+}
+
+// Resolves a Discord user ID to a display name, checking cache → user_cache → audit_logs → truncated ID
 function resolveUserName (userId) {
   if (!userId) return 'System'
   // Check Discord cache first
   const cached = client.users.cache.get(userId)
   if (cached) return cached.username
+  const fromUserCache = db
+    .prepare('SELECT username FROM user_cache WHERE user_id = ?')
+    .get(userId)
+  if (fromUserCache?.username) return fromUserCache.username
   // Fall back to most recent audit log entry for this user
   const fromLog = db
     .prepare(
@@ -1126,6 +1185,10 @@ function resolveUserAvatar (userId) {
   if (!userId) return 'https://cdn.discordapp.com/embed/avatars/0.png'
   const cached = client.users.cache.get(userId)
   if (cached) return cached.displayAvatarURL({ size: 64 })
+  const fromUserCache = db
+    .prepare('SELECT avatar FROM user_cache WHERE user_id = ?')
+    .get(userId)
+  if (fromUserCache?.avatar) return fromUserCache.avatar
   const fromLog = db
     .prepare(
       'SELECT user_id, user_avatar FROM audit_logs WHERE user_id = ? AND user_avatar IS NOT NULL ORDER BY timestamp DESC LIMIT 1'
@@ -1838,7 +1901,9 @@ async function canManageSnippet (req, guild_id) {
     let guild = client.guilds.cache.get(guild_id)
     if (!guild) guild = await client.guilds.fetch(guild_id)
 
-    const member = await guild.members.fetch(req.user.id)
+    const member =
+      guild.members.cache.get(req.user.id) ||
+      (await guild.members.fetch(req.user.id))
     const settings = getSettings(guild_id)
     return (
       member.permissions.has(PermissionFlagsBits.Administrator) ||
@@ -1967,7 +2032,9 @@ app.get('/', async (req, res) => {
     const guild = client.guilds.cache.get(settings.guild_id)
     if (!guild) continue
     try {
-      const member = await guild.members.fetch(req.user.id)
+      const member =
+      guild.members.cache.get(req.user.id) ||
+      (await guild.members.fetch(req.user.id))
       if (
         member.permissions.has(PermissionFlagsBits.Administrator) ||
         hasHelperRole(member, settings)
@@ -3366,7 +3433,9 @@ app.post('/snippets/new', async (req, res) => {
     if (!guild)
       return res.status(403).send('Forbidden: Bot is not in this server.')
 
-    const member = await guild.members.fetch(req.user.id).catch(() => null)
+    const member =
+      guild.members.cache.get(req.user.id) ||
+      (await guild.members.fetch(req.user.id)).catch(() => null)
     if (!member)
       return res.status(403).send('Forbidden: You are not in this server.')
 
@@ -6227,6 +6296,7 @@ app.get('/metrics', async (req, res) => {
     const name = lt?.name || dbRow?.thread_name || getReadableName(tid, selectedGuildId)
     const tags = lt?.appliedTags || []
     const isResolved =
+      Boolean(dbRow?.closed) ||
       Boolean(guildSettings?.resolved_tag && tags.includes(guildSettings.resolved_tag)) ||
       Boolean(guildSettings?.duplicate_tag && tags.includes(guildSettings.duplicate_tag)) ||
       Boolean(lt?.locked) ||
@@ -6819,7 +6889,7 @@ app.get('/metrics', async (req, res) => {
                         FROM audit_logs WHERE action = 'ESCALATION'
                         GROUP BY thread_id
                     ) al ON al.thread_id = tt.thread_id
-                    WHERE tt.guild_id = ? AND tt.escalation_sent = 1
+                    WHERE tt.guild_id = ? AND tt.escalation_sent = 1 AND COALESCE(tt.closed, 0) = 0
                     ORDER BY tt.created_at ASC
                     LIMIT 20
                 `
@@ -6886,7 +6956,7 @@ app.get('/metrics', async (req, res) => {
               const guildSettings = getSettings(selectedGuildId)
               const trackedTotal = db
                 .prepare(
-                  'SELECT COUNT(*) as count FROM thread_tracking WHERE guild_id = ?'
+                  'SELECT COUNT(*) as count FROM thread_tracking WHERE guild_id = ? AND COALESCE(closed, 0) = 0'
                 )
                 .get(selectedGuildId).count
 
@@ -7178,85 +7248,231 @@ app.listen(3000, '0.0.0.0')
 // --- BOT EVENTS ---
 const IMPULSE_COLOR = 0xffaa00
 
-client.once('clientReady', async c => {
-  console.log(`✅ Logged in as ${c.user.tag}`)
+const activeBackfills = new Set()
 
-  // ONE-TIME: Scan and track threads from the last 2 weeks
-  console.log('📊 Scanning existing threads from the last 2 weeks...')
-  const twoWeeksAgo = Date.now() - 14 * 24 * 60 * 60 * 1000
-  const allSettings = db.prepare('SELECT * FROM guild_settings').all()
+async function backfillGuildThreads (
+  guildId,
+  { maxAgeDays = 30, fetchMessages = true } = {}
+) {
+  if (activeBackfills.has(guildId)) return { skipped: true }
+  activeBackfills.add(guildId)
 
-  for (const settings of allSettings) {
-    try {
-      const guild = client.guilds.cache.get(settings.guild_id)
-      if (!guild) continue
+  try {
+    const settings = getSettings(guildId)
+    if (!settings?.forum_id) return { threadsScanned: 0, messagesScanned: 0 }
 
-      const forumChannel = await guild.channels
-        .fetch(settings.forum_id)
+    const guild = client.guilds.cache.get(guildId)
+    if (!guild) return { threadsScanned: 0, messagesScanned: 0 }
+
+    const forumChannel = await guild.channels
+      .fetch(settings.forum_id)
+      .catch(() => null)
+    if (!forumChannel || !forumChannel.isThreadOnly()) {
+      return { threadsScanned: 0, messagesScanned: 0 }
+    }
+
+    const cutoffMs = Date.now() - maxAgeDays * 86400000
+    const discovered = new Map()
+
+    const activeRes = await forumChannel.threads.fetchActive().catch(() => null)
+    if (activeRes?.threads) {
+      for (const [tid, thread] of activeRes.threads) {
+        discovered.set(tid, thread)
+      }
+    }
+
+    let before = undefined
+    for (let page = 0; page < 10; page++) {
+      const archivedRes = await forumChannel.threads
+        .fetchArchived({ type: 'public', limit: 100, before })
         .catch(() => null)
-      if (!forumChannel || !forumChannel.isThreadOnly()) continue
+      if (!archivedRes?.threads || archivedRes.threads.size === 0) break
 
-      const threads = await forumChannel.threads.fetchActive()
-      const toTrack = []
-      const updateTracked = db.prepare(
+      let oldestInPage = Infinity
+      for (const [tid, thread] of archivedRes.threads) {
+        const ts = thread.createdTimestamp || 0
+        if (ts < oldestInPage) oldestInPage = ts
+        if (ts >= cutoffMs && !discovered.has(tid)) {
+          discovered.set(tid, thread)
+        }
+      }
+
+      if (!archivedRes.hasMore || oldestInPage < cutoffMs) break
+      before = archivedRes.threads.lastKey()
+      if (!before) break
+      await sleep(250)
+    }
+
+    const upsertMeta = db.prepare(
+      `INSERT INTO thread_tracking (
+         thread_id, guild_id, created_at, thread_name, message_count, last_message_at, closed, backfilled, pre_existing
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1)
+       ON CONFLICT(thread_id) DO UPDATE SET
+         thread_name = COALESCE(excluded.thread_name, thread_tracking.thread_name),
+         message_count = MAX(COALESCE(thread_tracking.message_count, 0), excluded.message_count),
+         last_message_at = COALESCE(thread_tracking.last_message_at, excluded.last_message_at),
+         closed = CASE WHEN excluded.closed = 1 THEN 1 ELSE COALESCE(thread_tracking.closed, 0) END`
+    )
+
+    const threadList = [...discovered.values()].filter(
+      t => (t.createdTimestamp || 0) >= cutoffMs || !t.archived
+    )
+
+    const upsertBatch = db.transaction(items => {
+      for (const thread of items) {
+        const tags = thread.appliedTags || []
+        const isClosed =
+          Boolean(thread.locked) ||
+          Boolean(thread.archived) ||
+          Boolean(settings.resolved_tag && tags.includes(settings.resolved_tag)) ||
+          Boolean(settings.duplicate_tag && tags.includes(settings.duplicate_tag))
+        const createdTs = thread.createdTimestamp || Date.now()
+        upsertMeta.run(
+          thread.id,
+          guildId,
+          createdTs,
+          thread.name || null,
+          thread.messageCount || 0,
+          createdTs,
+          isClosed ? 1 : 0
+        )
+      }
+    })
+    upsertBatch(threadList)
+
+    let messagesScanned = 0
+    if (fetchMessages) {
+      const candidates = threadList
+        .filter(t => (t.createdTimestamp || 0) >= cutoffMs)
+        .filter(t => {
+          const row = db
+            .prepare(
+              'SELECT backfilled, first_response_at FROM thread_tracking WHERE thread_id = ?'
+            )
+            .get(t.id)
+          return row && !row.backfilled
+        })
+        .slice(0, 400)
+
+      const hasEventsStmt = db.prepare(
+        'SELECT 1 FROM thread_message_events WHERE thread_id = ? LIMIT 1'
+      )
+      const insertMsgEvent = db.prepare(
+        'INSERT INTO thread_message_events (thread_id, guild_id, user_id, created_at) VALUES (?, ?, ?, ?)'
+      )
+      const markBackfilled = db.prepare(
         `UPDATE thread_tracking
-         SET thread_name = COALESCE(?, thread_name),
-             message_count = MAX(COALESCE(message_count, 0), ?),
-             last_message_at = COALESCE(last_message_at, ?)
+         SET backfilled = 1,
+             first_response_at = COALESCE(first_response_at, ?),
+             first_responder_id = COALESCE(first_responder_id, ?),
+             last_message_at = MAX(COALESCE(last_message_at, 0), ?),
+             message_count = MAX(COALESCE(message_count, 0), ?)
          WHERE thread_id = ?`
       )
 
-      for (const [threadId, thread] of threads.threads) {
-        const msgCount = thread.messageCount || 0
-        const existing = db
-          .prepare('SELECT 1 FROM thread_tracking WHERE thread_id = ?')
-          .get(threadId)
-        if (existing) {
-          updateTracked.run(
-            thread.name || null,
-            msgCount,
-            thread.createdTimestamp || Date.now(),
-            threadId
-          )
-          continue
-        }
-        if (!thread.createdTimestamp || thread.createdTimestamp < twoWeeksAgo)
-          continue
-        if (thread.appliedTags.includes(settings.resolved_tag)) continue
-        toTrack.push({ threadId, thread })
-      }
-
-      console.log(`📋 ${guild.name}: ${toTrack.length} new threads to register`)
-
-      // Insert in batches of 50 with a small delay between batches
-      for (let i = 0; i < toTrack.length; i += 50) {
-        const batch = toTrack.slice(i, i + 50)
-        const insert = db.prepare(
-          'INSERT INTO thread_tracking (thread_id, guild_id, created_at, thread_name, message_count, last_message_at) VALUES (?, ?, ?, ?, ?, ?)'
-        )
-        const insertMany = db.transaction(items => {
-          for (const { threadId, thread } of items) {
-            const createdTs = thread.createdTimestamp || Date.now()
-            insert.run(
-              threadId,
-              settings.guild_id,
-              createdTs,
-              thread.name || null,
-              thread.messageCount || 0,
-              createdTs
-            )
+      for (const thread of candidates) {
+        try {
+          let fetched = await thread.messages
+            .fetch({ after: thread.id, limit: 100 })
+            .catch(() => null)
+          if (!fetched || fetched.size === 0) {
+            fetched = await thread.messages.fetch({ limit: 100 }).catch(() => null)
           }
-        })
-        insertMany(batch)
-        if (i + 50 < toTrack.length) await sleep(500)
-      }
 
-      console.log(`✅ ${guild.name}: registered ${toTrack.length} threads`)
-    } catch (error) {
-      console.error(`Error scanning guild ${settings.guild_id}:`, error)
+          if (!fetched) {
+            db.prepare(
+              'UPDATE thread_tracking SET backfilled = 1 WHERE thread_id = ?'
+            ).run(thread.id)
+            await sleep(300)
+            continue
+          }
+
+          const sortedMsgs = [...fetched.values()].sort(
+            (a, b) => a.createdTimestamp - b.createdTimestamp
+          )
+          const humanMsgs = sortedMsgs.filter(m => m.author && !m.author.bot)
+          const seenAuthors = new Set()
+          for (const m of humanMsgs) {
+            if (!seenAuthors.has(m.author.id)) {
+              seenAuthors.add(m.author.id)
+              cacheDiscordUser(m.author)
+            }
+          }
+
+          const threadCreatedAt = thread.createdTimestamp || Date.now()
+          const firstReply = humanMsgs.find(
+            m => m.author.id !== thread.ownerId && m.id !== thread.id
+          )
+          let firstRespAt = null
+          let firstRespId = null
+          if (firstReply) {
+            const diff = firstReply.createdTimestamp - threadCreatedAt
+            firstRespAt = firstReply.createdTimestamp
+            if (diff >= 0 && diff <= 86400000) {
+              firstRespId = firstReply.author.id
+            }
+          }
+
+          const lastMsgAt =
+            sortedMsgs.length > 0
+              ? sortedMsgs[sortedMsgs.length - 1].createdTimestamp
+              : threadCreatedAt
+
+          const alreadyHasEvents = Boolean(hasEventsStmt.get(thread.id))
+          const commitThread = db.transaction(() => {
+            if (!alreadyHasEvents) {
+              for (const m of humanMsgs) {
+                insertMsgEvent.run(
+                  thread.id,
+                  guildId,
+                  m.author.id,
+                  m.createdTimestamp
+                )
+              }
+            }
+            markBackfilled.run(
+              firstRespAt,
+              firstRespId,
+              lastMsgAt,
+              Math.max(thread.messageCount || 0, humanMsgs.length),
+              thread.id
+            )
+          })
+          commitThread()
+          messagesScanned++
+        } catch (err) {
+          console.error(`Backfill message scan error (${thread.id}):`, err.message)
+        }
+        await sleep(350)
+      }
     }
+
+    console.log(
+      `✅ ${guild.name}: 30d backfill synced ${threadList.length} threads (${messagesScanned} scanned)`
+    )
+    return { threadsScanned: threadList.length, messagesScanned }
+  } finally {
+    activeBackfills.delete(guildId)
   }
-  console.log('✅ Initial thread scan complete!')
+}
+
+client.once('clientReady', async c => {
+  console.log(`✅ Logged in as ${c.user.tag}`)
+
+  // Background 30-day thread sync across configured servers
+  const allSettings = db.prepare('SELECT * FROM guild_settings').all()
+  ;(async () => {
+    console.log('📊 Syncing 30-day thread history across configured guilds...')
+    for (const settings of allSettings) {
+      await backfillGuildThreads(settings.guild_id, {
+        maxAgeDays: 30,
+        fetchMessages: true
+      }).catch(e =>
+        console.error(`Backfill error for ${settings.guild_id}:`, e.message)
+      )
+    }
+    console.log('✅ Initial 30-day thread sync complete!')
+  })()
 
   // Timer for locking resolved threads (every 1 minute)
   setInterval(async () => {
@@ -7294,6 +7510,9 @@ client.once('clientReady', async c => {
       } catch (e) {
         console.error('Lock error:', e)
       }
+      db.prepare('UPDATE thread_tracking SET closed = 1 WHERE thread_id = ?').run(
+        row.thread_id
+      )
       db.prepare('DELETE FROM pending_locks WHERE thread_id = ?').run(
         row.thread_id
       )
@@ -7350,13 +7569,15 @@ async function checkStaleThreads () {
   const warningThreshold = Date.now() - 24 * 24 * 60 * 60 * 1000
   const closeThreshold = Date.now() - 30 * 24 * 60 * 60 * 1000
 
-  // 1. WARNING PHASE
+  // 1. WARNING PHASE (exempts pre_existing backfilled threads)
   const threadsNeedingWarning = db
     .prepare(
       `
         SELECT * FROM thread_tracking 
         WHERE created_at <= ? 
         AND stale_warning_sent = 0
+        AND COALESCE(closed, 0) = 0
+        AND COALESCE(pre_existing, 0) = 0
         AND (last_renewed_at IS NULL OR last_renewed_at <= ?)
     `
     )
@@ -7373,9 +7594,14 @@ async function checkStaleThreads () {
       const thread = await client.channels
         .fetch(tracked.thread_id)
         .catch(() => null)
-      if (!thread || thread.locked || thread.archived) return
+      if (!thread || thread.locked || thread.archived) {
+        db.prepare('UPDATE thread_tracking SET closed = 1 WHERE thread_id = ?').run(
+          tracked.thread_id
+        )
+        return
+      }
       if (thread.appliedTags.includes(settings.resolved_tag)) {
-        db.prepare('DELETE FROM thread_tracking WHERE thread_id = ?').run(
+        db.prepare('UPDATE thread_tracking SET closed = 1 WHERE thread_id = ?').run(
           tracked.thread_id
         )
         return
@@ -7423,6 +7649,8 @@ async function checkStaleThreads () {
         WHERE created_at <= ? 
         AND escalation_sent = 0 
         AND stale_warning_sent = 0
+        AND COALESCE(closed, 0) = 0
+        AND COALESCE(pre_existing, 0) = 0
         AND (last_renewed_at IS NULL OR last_renewed_at <= ?)
     `
     )
@@ -7467,13 +7695,15 @@ async function checkStaleThreads () {
     1500
   )
 
-  // 3. AUTO-CLOSE PHASE
+  // 3. AUTO-CLOSE PHASE (exempts pre_existing backfilled threads)
   const threadsToClose = db
     .prepare(
       `
         SELECT * FROM thread_tracking 
         WHERE created_at <= ?
         AND stale_warning_sent = 1
+        AND COALESCE(closed, 0) = 0
+        AND COALESCE(pre_existing, 0) = 0
         AND (last_renewed_at IS NULL OR last_renewed_at <= ?)
     `
     )
@@ -7491,13 +7721,13 @@ async function checkStaleThreads () {
         .fetch(tracked.thread_id)
         .catch(() => null)
       if (!thread || thread.locked || thread.archived) {
-        db.prepare('DELETE FROM thread_tracking WHERE thread_id = ?').run(
+        db.prepare('UPDATE thread_tracking SET closed = 1 WHERE thread_id = ?').run(
           tracked.thread_id
         )
         return
       }
       if (thread.appliedTags.includes(settings.resolved_tag)) {
-        db.prepare('DELETE FROM thread_tracking WHERE thread_id = ?').run(
+        db.prepare('UPDATE thread_tracking SET closed = 1 WHERE thread_id = ?').run(
           tracked.thread_id
         )
         return
@@ -7521,7 +7751,7 @@ async function checkStaleThreads () {
         'AUTO_CLOSE',
         `Auto-closed stale thread: ${thread.name}`
       )
-      db.prepare('DELETE FROM thread_tracking WHERE thread_id = ?').run(
+      db.prepare('UPDATE thread_tracking SET closed = 1 WHERE thread_id = ?').run(
         tracked.thread_id
       )
       console.log(`🔒 Closed: ${thread.name}`)
@@ -7539,7 +7769,7 @@ client.on('threadCreate', async thread => {
 
   const now = Date.now()
   db.prepare(
-    'INSERT OR REPLACE INTO thread_tracking (thread_id, guild_id, created_at, thread_name, message_count, last_message_at) VALUES (?, ?, ?, ?, ?, ?)'
+    'INSERT OR REPLACE INTO thread_tracking (thread_id, guild_id, created_at, thread_name, message_count, last_message_at, closed, backfilled, pre_existing) VALUES (?, ?, ?, ?, ?, ?, 0, 1, 0)'
   ).run(thread.id, thread.guildId, now, thread.name || null, 1, now)
 
   if (settings.unanswered_tag) {
@@ -7594,22 +7824,29 @@ client.on('messageCreate', async message => {
   if (!settings || message.channel.parentId !== settings.forum_id) return
 
   const now = Date.now()
+  const isPreExisting =
+    settings.setup_at && (message.channel.createdTimestamp || now) < settings.setup_at
+      ? 1
+      : 0
+  cacheDiscordUser(message.author)
   db.prepare(
-    `INSERT OR IGNORE INTO thread_tracking (thread_id, guild_id, created_at, thread_name, message_count, last_message_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT OR IGNORE INTO thread_tracking (thread_id, guild_id, created_at, thread_name, message_count, last_message_at, closed, backfilled, pre_existing)
+     VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?)`
   ).run(
     message.channel.id,
     message.guildId,
     message.channel.createdTimestamp || now,
     message.channel.name || null,
     message.channel.messageCount || 0,
-    now
+    now,
+    isPreExisting
   )
   db.prepare(
     `UPDATE thread_tracking
      SET thread_name = COALESCE(?, thread_name),
          message_count = MAX(COALESCE(message_count, 0) + 1, ?),
-         last_message_at = ?
+         last_message_at = ?,
+         closed = 0
      WHERE thread_id = ?`
   ).run(
     message.channel.name || null,
@@ -7621,7 +7858,11 @@ client.on('messageCreate', async message => {
     'INSERT INTO thread_message_events (thread_id, guild_id, user_id, created_at) VALUES (?, ?, ?, ?)'
   ).run(message.channel.id, message.guildId, message.author.id, now)
 
-  if (settings.unanswered_tag) {
+  const tracked = db
+    .prepare('SELECT * FROM thread_tracking WHERE thread_id = ?')
+    .get(message.channel.id)
+
+  if (settings.unanswered_tag && !tracked?.pre_existing) {
     try {
       const currentTags = message.channel.appliedTags
 
@@ -7657,9 +7898,6 @@ client.on('messageCreate', async message => {
 
   // Track first helper response time — only count if under 24 hours (avoids stale warning skew)
   if (message.author.id !== message.channel.ownerId) {
-    const tracked = db
-      .prepare('SELECT * FROM thread_tracking WHERE thread_id = ?')
-      .get(message.channel.id)
     if (tracked && !tracked.first_response_at) {
       const responseTimeMs = Date.now() - tracked.created_at
       const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000
@@ -7686,8 +7924,8 @@ client.on('messageCreate', async message => {
     }
   }
 
-  // Reset stale warning if thread owner replies
-  if (message.author.id === message.channel.ownerId) {
+  // Reset stale warning if thread owner replies (only for monitored post-setup threads)
+  if (message.author.id === message.channel.ownerId && !tracked?.pre_existing) {
     db.prepare(
       'UPDATE thread_tracking SET stale_warning_sent = 0, last_renewed_at = ? WHERE thread_id = ?'
     ).run(Date.now(), message.channel.id)
@@ -8330,8 +8568,14 @@ client.on('interactionCreate', async interaction => {
       })
     }
 
+    const existingSetup = getSettings(interaction.guildId)
+    const setupAt =
+      existingSetup && existingSetup.forum_id === forum.id && existingSetup.setup_at
+        ? existingSetup.setup_at
+        : Date.now()
+
     db.prepare(
-      `INSERT OR REPLACE INTO guild_settings (guild_id, guild_name, forum_id, resolved_tag, duplicate_tag, unanswered_tag, helper_role_id, audit_channel_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT OR REPLACE INTO guild_settings (guild_id, guild_name, forum_id, resolved_tag, duplicate_tag, unanswered_tag, helper_role_id, audit_channel_id, setup_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       interaction.guildId,
       interaction.guild.name,
@@ -8340,7 +8584,8 @@ client.on('interactionCreate', async interaction => {
       dupTag,
       unansTag,
       cleanRoles,
-      auditChannel?.id || null
+      auditChannel?.id || null,
+      setupAt
     )
 
     logAction(
@@ -8382,7 +8627,12 @@ client.on('interactionCreate', async interaction => {
       )
       .setColor(IMPULSE_COLOR)
       .setTimestamp()
-      .setFooter({ text: 'Impulse Bot' })
+      .setFooter({ text: 'Impulse Bot • Background 30-day thread sync started' })
+
+    backfillGuildThreads(interaction.guildId, {
+      maxAgeDays: 30,
+      fetchMessages: true
+    }).catch(e => console.error('Setup backfill error:', e.message))
 
     return interaction.reply({ embeds: [setupEmbed], ephemeral: true })
   }
@@ -8655,6 +8905,9 @@ client.on('interactionCreate', async interaction => {
         fetchReply: true
       })
       await interaction.channel.setLocked(true)
+      db.prepare('UPDATE thread_tracking SET closed = 1 WHERE thread_id = ?').run(
+        interaction.channelId
+      )
 
       logAction(
         interaction.guildId,
@@ -9444,8 +9697,8 @@ client.on('interactionCreate', async interaction => {
 
             await thread.send({ embeds: [closeEmbed] })
 
-            // Remove from tracking if present
-            db.prepare('DELETE FROM thread_tracking WHERE thread_id = ?').run(
+            // Mark closed in tracking if present so historical metrics stay intact
+            db.prepare('UPDATE thread_tracking SET closed = 1 WHERE thread_id = ?').run(
               thread.id
             )
             logAction(
