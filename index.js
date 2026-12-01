@@ -334,46 +334,298 @@ db.prepare(
 const getSettings = guildId =>
   db.prepare('SELECT * FROM guild_settings WHERE guild_id = ?').get(guildId)
 
-function getNav (activePage, user) {
+function getUserAvatarUrl (user) {
+  if (!user) return 'https://cdn.discordapp.com/embed/avatars/0.png'
+  if (user.avatar) {
+    return `https://cdn.discordapp.com/avatars/${sanitize(user.id)}/${sanitize(
+      user.avatar
+    )}.png`
+  }
+  try {
+    return `https://cdn.discordapp.com/embed/avatars/${Number(
+      BigInt(user.id) % 5n
+    )}.png`
+  } catch (e) {
+    return 'https://cdn.discordapp.com/embed/avatars/0.png'
+  }
+}
+
+function getNav (activePage, reqOrUser) {
+  const req = reqOrUser && reqOrUser.user ? reqOrUser : null
+  const user = req ? req.user : reqOrUser
+  const ctx = req?.navCtx || null
   const current = activePage === 'home' ? 'overview' : activePage
   const pages = ['overview', 'snippets', 'fun', 'logs', 'metrics']
   const isAdmin = user && user.id === process.env.ADMIN_DISCORD_ID
 
+  const managedGuilds = ctx?.managedGuilds || []
+  const activeGuildId = ctx?.activeGuildId || null
+  const activeGuild = managedGuilds.find(g => g.id === activeGuildId) || null
+  const clearance = ctx?.clearance || {
+    label: isAdmin ? 'Bot Owner' : 'Member',
+    badgeClass: isAdmin
+      ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+      : 'bg-slate-800 text-slate-400 border-slate-700'
+  }
+  const helperProfile = ctx?.helperProfile || null
+  const rankInfo = ctx?.rankInfo || { rank: 0, totalRanked: 0, count: 0 }
+  const recentUserActions = ctx?.recentUserActions || []
+  const permissionsRefreshed = Boolean(ctx?.permissionsRefreshed)
+  const returnTo = sanitize(req?.originalUrl || '/')
+  const avatarUrl = getUserAvatarUrl(user)
+  const displayName = helperProfile?.display_name || user?.username || 'User'
+  const headerBanner =
+    helperProfile?.banner_gradient ||
+    'linear-gradient(135deg, rgba(var(--accent-rgb), 0.35), rgba(15, 23, 42, 0.95))'
+  const leaderboardHref = activeGuildId
+    ? `/metrics/leaderboard?guild=${encodeURIComponent(activeGuildId)}`
+    : '/metrics/leaderboard'
+
   const profileSection = user
     ? `
-        <div class="flex items-center gap-3 bg-slate-900/80 px-3.5 py-2 rounded-full border border-slate-800 shadow-xl shrink-0">
-            <div class="text-right">
-                <p class="text-[11px] font-black text-white uppercase leading-none">${sanitize(
-                  user.username
-                )}</p>
-                <a href="/logout" class="text-[9px] font-bold text-rose-500 uppercase hover:text-rose-400 transition-colors inline-block mt-0.5">Terminate Session</a>
+        <div class="relative shrink-0" data-profile-root>
+            <button type="button"
+                    data-profile-trigger
+                    aria-expanded="false"
+                    aria-haspopup="true"
+                    class="flex items-center gap-2.5 sm:gap-3 bg-slate-900/80 hover:bg-slate-900 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-full border border-slate-800 hover:border-[#FFAA00]/40 shadow-xl transition-all cursor-pointer">
+                <div class="text-right min-w-0">
+                    <p class="text-[11px] font-black text-white uppercase leading-none truncate max-w-[110px] sm:max-w-[140px]">${sanitize(
+                      user.username
+                    )}</p>
+                    <p class="text-[9px] font-bold text-[#FFAA00] uppercase tracking-wider leading-none mt-1 truncate max-w-[110px] sm:max-w-[140px]">${sanitize(
+                      activeGuild ? activeGuild.name : clearance.label
+                    )}</p>
+                </div>
+                <img src="${avatarUrl}" class="w-8 h-8 rounded-full border-2 border-[#FFAA00] shrink-0 object-cover">
+                <svg data-profile-chevron class="w-3.5 h-3.5 text-slate-400 transition-transform duration-200 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"></path>
+                </svg>
+            </button>
+
+            <div data-profile-panel
+                 class="hidden absolute right-0 mt-3 w-[min(23rem,calc(100vw-2rem))] bg-[#0f172a]/95 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl shadow-black/60 overflow-hidden z-50 text-left">
+                <!-- 1. Personal Helper Card & Quick Stats -->
+                <div class="relative border-b border-slate-800/80">
+                    <div class="h-12 w-full opacity-90" style="background: ${sanitize(
+                      headerBanner
+                    )}"></div>
+                    <div class="px-4 pb-4 -mt-6">
+                        <div class="flex items-end justify-between gap-3">
+                            <div class="flex items-end gap-3 min-w-0">
+                                <img src="${avatarUrl}" class="w-12 h-12 rounded-xl border-2 border-[#0f172a] ring-2 ring-[#FFAA00] bg-slate-900 shrink-0 object-cover">
+                                <div class="min-w-0 pb-0.5">
+                                    <p class="text-xs font-black text-white truncate flex items-center gap-1.5">
+                                        <span>${sanitize(displayName)}</span>
+                                        ${
+                                          helperProfile?.badge
+                                            ? renderBadge(
+                                                helperProfile.badge,
+                                                'w-4 h-4'
+                                              )
+                                            : ''
+                                        }
+                                    </p>
+                                    <span class="inline-block mt-1 px-2 py-0.5 rounded-md border text-[9px] font-black uppercase tracking-wider ${
+                                      clearance.badgeClass
+                                    }">${sanitize(clearance.label)}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mt-3 flex items-center justify-between gap-2 bg-slate-950/60 border border-slate-800/80 rounded-xl px-3 py-2">
+                            <div>
+                                <p class="text-[8px] font-black text-slate-500 uppercase tracking-widest">Leaderboard Rank</p>
+                                ${
+                                  rankInfo.rank > 0
+                                    ? `<p class="text-xs font-black text-white mono">#${rankInfo.rank} <span class="text-[10px] text-slate-500 font-bold">of ${rankInfo.totalRanked} • ${rankInfo.count} resp</span></p>`
+                                    : `<p class="text-[11px] font-bold text-slate-400">Unranked <span class="text-[9px] text-slate-600">(0 responses)</span></p>`
+                                }
+                            </div>
+                            <a href="${leaderboardHref}"
+                               class="shrink-0 text-[9px] font-black uppercase tracking-wider bg-[#FFAA00]/10 hover:bg-[#FFAA00] text-[#FFAA00] hover:text-black border border-[#FFAA00]/30 px-2.5 py-1.5 rounded-lg transition-all">
+                                Customize Rank Card
+                            </a>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 2. Global Server Switcher -->
+                <div class="px-4 py-3 border-b border-slate-800/80 bg-slate-900/40">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <label class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Active Server</label>
+                        ${
+                          permissionsRefreshed
+                            ? '<span class="text-[9px] font-black text-emerald-400 uppercase tracking-wider">● Permissions Synced</span>'
+                            : `<span class="text-[9px] font-bold text-slate-600">${managedGuilds.length} server${
+                                managedGuilds.length === 1 ? '' : 's'
+                              }</span>`
+                        }
+                    </div>
+                    ${
+                      managedGuilds.length > 0
+                        ? `
+                        <form method="POST" action="/profile/switch-guild" class="m-0">
+                            ${req ? csrfInput(req) : ''}
+                            <input type="hidden" name="returnTo" value="${returnTo}" data-return-to>
+                            <select name="guildId"
+                                    onchange="this.form.submit()"
+                                    class="w-full bg-slate-950 border border-slate-800 focus:border-[#FFAA00] text-white text-xs font-bold px-3 py-2 rounded-xl outline-none transition cursor-pointer">
+                                ${managedGuilds
+                                  .map(
+                                    g =>
+                                      `<option value="${sanitize(g.id)}" ${
+                                        g.id === activeGuildId ? 'selected' : ''
+                                      }>${sanitize(g.name)}</option>`
+                                  )
+                                  .join('')}
+                            </select>
+                        </form>
+                    `
+                        : `<p class="text-[11px] text-slate-500 italic">No managed servers detected.</p>`
+                    }
+                </div>
+
+                <!-- 3. Dashboard Activity Feed -->
+                <div class="px-4 py-3 border-b border-slate-800/80">
+                    <div class="flex items-center justify-between mb-2">
+                        <p class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Your Recent Activity</p>
+                        <a href="/logs?user=${sanitize(
+                          user.id
+                        )}" class="text-[9px] font-black text-[#FFAA00] hover:underline uppercase tracking-wider">Full History →</a>
+                    </div>
+                    ${
+                      recentUserActions.length > 0
+                        ? `
+                        <div class="space-y-1.5">
+                            ${recentUserActions
+                              .map(
+                                a => `
+                                <div class="flex items-center justify-between gap-2 bg-slate-950/50 border border-slate-800/60 rounded-lg px-2.5 py-1.5">
+                                    <div class="min-w-0 flex-1">
+                                        <div class="flex items-center gap-1.5">
+                                            <span class="px-1.5 py-0.5 rounded border text-[7px] font-black uppercase shrink-0 ${getActionColor(
+                                              a.action
+                                            )}">${sanitize(
+                                              a.action.replace(/_/g, ' ')
+                                            )}</span>
+                                            <p class="text-[11px] text-slate-200 font-medium truncate">${sanitize(
+                                              a.details
+                                            )}</p>
+                                        </div>
+                                        ${
+                                          a.guild_name
+                                            ? `<p class="text-[9px] text-slate-600 truncate mt-0.5">${sanitize(
+                                                a.guild_name
+                                              )}</p>`
+                                            : ''
+                                        }
+                                    </div>
+                                    <span class="text-[9px] mono text-slate-500 shrink-0" data-timestamp="${sanitize(
+                                      a.timestamp
+                                    )}">--</span>
+                                </div>
+                            `
+                              )
+                              .join('')}
+                        </div>
+                    `
+                        : `<p class="text-[11px] text-slate-600 italic py-1">No recent actions logged yet.</p>`
+                    }
+                </div>
+
+                <!-- 4. User Preferences (localStorage) -->
+                <div class="px-4 py-3 border-b border-slate-800/80 space-y-2.5">
+                    <p class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Preferences</p>
+
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[10px] font-bold text-slate-300">Table Density</span>
+                        <div class="flex items-center bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                            <button type="button" data-pref-density="comfortable" class="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Comfortable</button>
+                            <button type="button" data-pref-density="compact" class="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Compact</button>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[10px] font-bold text-slate-300">Timestamps</span>
+                        <div class="flex items-center bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                            <button type="button" data-pref-ts="relative" class="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Relative</button>
+                            <button type="button" data-pref-ts="exact" class="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Exact</button>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[10px] font-bold text-slate-300">Accent Theme</span>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" data-pref-accent="impulse" title="Impulse Amber (#FFAA00)" class="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-800 bg-slate-950 text-[9px] font-black uppercase tracking-wider transition cursor-pointer">
+                                <span class="w-2.5 h-2.5 rounded-full bg-[#FFAA00]"></span>
+                                <span>Impulse</span>
+                            </button>
+                            <button type="button" data-pref-accent="chain" title="Chain Teal (#38bdf8)" class="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-800 bg-slate-950 text-[9px] font-black uppercase tracking-wider transition cursor-pointer">
+                                <span class="w-2.5 h-2.5 rounded-full bg-[#38bdf8]"></span>
+                                <span>Chain</span>
+                            </button>
+                            <button type="button" data-pref-accent="repeat" title="Repeat Purple (#a855f7)" class="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-800 bg-slate-950 text-[9px] font-black uppercase tracking-wider transition cursor-pointer">
+                                <span class="w-2.5 h-2.5 rounded-full bg-[#a855f7]"></span>
+                                <span>Repeat</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 5. Quick Links & Diagnostics -->
+                <div class="p-2 bg-slate-950/40">
+                    <a href="/invite" class="flex items-center gap-2.5 px-3 py-2 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
+                        <svg class="w-3.5 h-3.5 text-[#FFAA00] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
+                        </svg>
+                        <span>Add Bot to Server</span>
+                    </a>
+                    <a href="https://discord.com/users/809204882997248091" target="_blank" rel="noopener noreferrer" class="flex items-center gap-2.5 px-3 py-2 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
+                        <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
+                        </svg>
+                        <span>Report a Bug</span>
+                    </a>
+                    <form method="POST" action="/profile/refresh-permissions" class="m-0">
+                        ${req ? csrfInput(req) : ''}
+                        <input type="hidden" name="returnTo" value="${returnTo}" data-return-to>
+                        <button type="submit" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white hover:bg-slate-800/60 transition text-left cursor-pointer">
+                            <svg class="w-3.5 h-3.5 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                            </svg>
+                            <span>Refresh Server Permissions</span>
+                        </button>
+                    </form>
+
+                    <div class="my-1.5 border-t border-slate-800/80"></div>
+
+                    <a href="/logout" class="flex items-center gap-2.5 px-3 py-2 rounded-xl text-[11px] font-black uppercase tracking-wider text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path>
+                        </svg>
+                        <span>Terminate Session</span>
+                    </a>
+                </div>
             </div>
-            <img src="https://cdn.discordapp.com/avatars/${user.id}/${
-        user.avatar
-      }.png" class="w-8 h-8 rounded-full border-2 border-[#FFAA00] shrink-0">
         </div>
     `
     : ''
 
   return `
-    <nav class="flex flex-col md:flex-row md:items-center justify-between gap-4 md:gap-6 mb-8 md:mb-12">
-        <div class="flex items-center justify-between gap-3 w-full md:w-auto">
-            <div class="flex items-center gap-3 shrink-0">
-                <img src="${
-                  client.user?.displayAvatarURL() ||
-                  'https://cdn.discordapp.com/embed/avatars/0.png'
-                }" class="w-9 h-9 md:w-10 md:h-10 rounded-xl shadow-lg border border-[#FFAA00]/30">
-                <div>
-                    <h1 class="text-base md:text-lg font-black text-white uppercase tracking-tighter leading-none">Impulse</h1>
-                    <p class="text-[8px] font-bold text-[#FFAA00] uppercase tracking-[0.25em]">Bot Dashboard</p>
-                </div>
-            </div>
-            <div class="md:hidden">
-                ${profileSection}
+    <nav class="flex flex-wrap md:flex-nowrap items-center justify-between gap-4 md:gap-6 mb-8 md:mb-12 relative z-30">
+        <div class="order-1 flex items-center gap-3 shrink-0">
+            <img src="${
+              client.user?.displayAvatarURL() ||
+              'https://cdn.discordapp.com/embed/avatars/0.png'
+            }" class="w-9 h-9 md:w-10 md:h-10 rounded-xl shadow-lg border border-[#FFAA00]/30">
+            <div>
+                <h1 class="text-base md:text-lg font-black text-white uppercase tracking-tighter leading-none">Impulse</h1>
+                <p class="text-[8px] font-bold text-[#FFAA00] uppercase tracking-[0.25em]">Bot Dashboard</p>
             </div>
         </div>
 
-        <div class="w-full md:w-auto overflow-x-auto no-scrollbar">
+        <div class="order-3 w-full md:order-2 md:w-auto overflow-x-auto no-scrollbar">
             <div class="flex items-center bg-slate-900/50 p-1.5 rounded-2xl border border-slate-800 backdrop-blur-md w-max min-w-full md:min-w-0">
                 ${[...pages, ...(isAdmin ? ['admin'] : [])]
                   .map(
@@ -392,7 +644,7 @@ function getNav (activePage, user) {
             </div>
         </div>
 
-        <div class="hidden md:block shrink-0">
+        <div class="order-2 md:order-3 shrink-0">
             ${profileSection}
         </div>
     </nav>
@@ -970,6 +1222,177 @@ function requireAdmin (req, res, next) {
   next()
 }
 
+function safeReturnPath (raw) {
+  if (typeof raw !== 'string') return '/'
+  const trimmed = raw.trim()
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    /[\r\n]/.test(trimmed)
+  ) {
+    return '/'
+  }
+  return trimmed
+}
+
+async function getNavContext (req) {
+  const userId = req.user.id
+  const guilds = [...client.guilds.cache.values()]
+  const managedGuilds = []
+
+  for (const guild of guilds) {
+    const settings = getSettings(guild.id)
+    if (!settings) continue
+    const member =
+      guild.members.cache.get(userId) ||
+      (await guild.members.fetch(userId).catch(() => null))
+    if (!member) continue
+
+    const isAdmin = member.permissions.has(PermissionFlagsBits.Administrator)
+    const isHelper = hasHelperRole(member, settings)
+    if (isAdmin || isHelper) {
+      managedGuilds.push({
+        id: guild.id,
+        name: guild.name,
+        isAdmin,
+        isHelper
+      })
+    }
+  }
+
+  const managedIds = managedGuilds.map(g => g.id)
+  let activeGuildId = req.session?.activeGuildId || null
+
+  if (
+    ['/fun', '/metrics', '/metrics/leaderboard'].includes(req.path) &&
+    typeof req.query.guild === 'string' &&
+    managedIds.includes(req.query.guild)
+  ) {
+    activeGuildId = req.query.guild
+  } else if (!activeGuildId || !managedIds.includes(activeGuildId)) {
+    activeGuildId = managedIds[0] || null
+  }
+
+  if (req.session) {
+    req.session.activeGuildId = activeGuildId
+  }
+
+  const activeGuildObj = managedGuilds.find(g => g.id === activeGuildId) || null
+  const isOwner = userId === process.env.ADMIN_DISCORD_ID
+
+  let clearance
+  if (isOwner) {
+    clearance = {
+      label: 'Bot Owner',
+      badgeClass: 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+    }
+  } else if (
+    activeGuildObj?.isAdmin ||
+    (!activeGuildObj && managedGuilds.some(g => g.isAdmin))
+  ) {
+    clearance = {
+      label: 'Admin',
+      badgeClass: 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+    }
+  } else if (
+    activeGuildObj?.isHelper ||
+    (!activeGuildObj && managedGuilds.some(g => g.isHelper))
+  ) {
+    clearance = {
+      label: 'Command Helper',
+      badgeClass: 'bg-[#FFAA00]/15 text-[#FFAA00] border-[#FFAA00]/30'
+    }
+  } else {
+    clearance = {
+      label: 'Member',
+      badgeClass: 'bg-slate-800 text-slate-400 border-slate-700'
+    }
+  }
+
+  const helperProfile =
+    db.prepare('SELECT * FROM helper_profiles WHERE user_id = ?').get(userId) ||
+    null
+
+  let rankInfo = { rank: 0, totalRanked: 0, count: 0 }
+  if (activeGuildId) {
+    const responseRows = db
+      .prepare(
+        'SELECT first_responder_id FROM thread_tracking WHERE guild_id = ? AND first_responder_id IS NOT NULL'
+      )
+      .all(activeGuildId)
+    const counts = {}
+    for (const row of responseRows) {
+      counts[row.first_responder_id] = (counts[row.first_responder_id] || 0) + 1
+    }
+    const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1])
+    const idx = sorted.findIndex(([uid]) => uid === userId)
+    rankInfo = {
+      rank: idx >= 0 ? idx + 1 : 0,
+      totalRanked: sorted.length,
+      count: counts[userId] || 0
+    }
+  }
+
+  const recentUserActions =
+    managedIds.length > 0
+      ? db
+          .prepare(
+            `SELECT audit_logs.action, audit_logs.details, audit_logs.timestamp, audit_logs.guild_id, guild_settings.guild_name
+             FROM audit_logs
+             LEFT JOIN guild_settings ON audit_logs.guild_id = guild_settings.guild_id
+             WHERE audit_logs.user_id = ?
+               AND audit_logs.guild_id IN (${managedIds.map(() => '?').join(',')})
+             ORDER BY audit_logs.timestamp DESC
+             LIMIT 4`
+          )
+          .all(userId, ...managedIds)
+      : db
+          .prepare(
+            `SELECT audit_logs.action, audit_logs.details, audit_logs.timestamp, audit_logs.guild_id, guild_settings.guild_name
+             FROM audit_logs
+             LEFT JOIN guild_settings ON audit_logs.guild_id = guild_settings.guild_id
+             WHERE audit_logs.user_id = ?
+             ORDER BY audit_logs.timestamp DESC
+             LIMIT 4`
+          )
+          .all(userId)
+
+  const permissionsRefreshed = Boolean(
+    req.session?.permissionsRefreshedAt &&
+      Date.now() - req.session.permissionsRefreshedAt < 15000
+  )
+  if (permissionsRefreshed && req.session) {
+    delete req.session.permissionsRefreshedAt
+  }
+
+  return {
+    managedGuilds,
+    activeGuildId,
+    clearance,
+    helperProfile,
+    rankInfo,
+    recentUserActions,
+    permissionsRefreshed
+  }
+}
+
+app.use(async (req, res, next) => {
+  if (
+    req.method === 'GET' &&
+    req.isAuthenticated() &&
+    !req.path.startsWith('/admin') &&
+    !req.path.startsWith('/auth') &&
+    req.path !== '/logout'
+  ) {
+    try {
+      req.navCtx = await getNavContext(req)
+    } catch (e) {
+      console.error('Nav context error:', e)
+    }
+  }
+  next()
+})
+
 // --- ROUTES ---
 app.get('/auth/discord', passport.authenticate('discord'))
 app.get(
@@ -979,6 +1402,54 @@ app.get(
 )
 app.get('/logout', (req, res) => {
   req.logout(() => res.redirect('/'))
+})
+
+app.post('/profile/switch-guild', async (req, res) => {
+  if (!req.isAuthenticated()) return res.redirect('/auth/discord')
+  const guildId = typeof req.body.guildId === 'string' ? req.body.guildId : ''
+  const managedGuilds = await getManagedGuilds(req.user.id)
+
+  if (managedGuilds.includes(guildId) && req.session) {
+    req.session.activeGuildId = guildId
+  }
+
+  const returnTo = safeReturnPath(req.body.returnTo || req.get('Referer') || '/')
+  try {
+    const parsed = new URL(returnTo, 'http://localhost')
+    if (
+      ['/fun', '/metrics', '/metrics/leaderboard'].includes(parsed.pathname) &&
+      managedGuilds.includes(guildId)
+    ) {
+      parsed.searchParams.set('guild', guildId)
+    } else if (parsed.pathname === '/logs' && managedGuilds.includes(guildId)) {
+      parsed.searchParams.delete('all')
+      parsed.searchParams.delete('guild')
+      parsed.searchParams.set('guild', guildId)
+    }
+    return res.redirect(parsed.pathname + parsed.search)
+  } catch (e) {
+    return res.redirect('/')
+  }
+})
+
+app.post('/profile/refresh-permissions', async (req, res) => {
+  if (!req.isAuthenticated()) return res.redirect('/auth/discord')
+
+  for (const guild of client.guilds.cache.values()) {
+    if (!getSettings(guild.id)) continue
+    await guild.members.fetch({ user: req.user.id, force: true }).catch(() => null)
+  }
+
+  const managedGuilds = await getManagedGuilds(req.user.id)
+  if (req.session) {
+    if (!managedGuilds.includes(req.session.activeGuildId)) {
+      req.session.activeGuildId = managedGuilds[0] || null
+    }
+    req.session.permissionsRefreshedAt = Date.now()
+  }
+
+  const returnTo = safeReturnPath(req.body.returnTo || req.get('Referer') || '/')
+  res.redirect(returnTo)
 })
 
 // HELPER: Shared Header/Favicon HTML
@@ -991,20 +1462,316 @@ const getHead = title => `
           client.user?.displayAvatarURL() ||
           'https://cdn.discordapp.com/embed/avatars/0.png'
         }">
+        <script>
+            (function () {
+                try {
+                    var d = document.documentElement;
+                    d.setAttribute('data-accent', localStorage.getItem('impulse_accent') || 'impulse');
+                    d.setAttribute('data-density', localStorage.getItem('impulse_density') || 'comfortable');
+                    d.setAttribute('data-ts-mode', localStorage.getItem('impulse_ts_mode') || 'relative');
+                } catch (e) {}
+            })();
+        </script>
         <script src="https://cdn.tailwindcss.com"></script>
         <style>
             @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;500;700&family=JetBrains+Mono&display=swap');
+            :root, html[data-accent="impulse"] {
+                --accent: #FFAA00;
+                --accent-hover: #ffbb33;
+                --accent-rgb: 255, 170, 0;
+            }
+            html[data-accent="chain"] {
+                --accent: #38bdf8;
+                --accent-hover: #7dd3fc;
+                --accent-rgb: 56, 189, 248;
+            }
+            html[data-accent="repeat"] {
+                --accent: #a855f7;
+                --accent-hover: #c084fc;
+                --accent-rgb: 168, 85, 247;
+            }
             html, body { overflow-x: hidden; }
             body { font-family: 'Space Grotesk', sans-serif; }
             .mono { font-family: 'JetBrains Mono', monospace; }
-            .glow-amber { box-shadow: 0 0 20px rgba(255, 170, 0, 0.15); }
-            .border-amber { border-color: rgba(255, 170, 0, 0.3); }
+            .glow-amber { box-shadow: 0 0 20px rgba(var(--accent-rgb), 0.15); }
+            .border-amber { border-color: rgba(var(--accent-rgb), 0.3); }
             ::-webkit-scrollbar { width: 8px; }
             ::-webkit-scrollbar-track { background: #0b0f1a; }
             ::-webkit-scrollbar-thumb { background: #334155; border-radius: 10px; }
-            ::-webkit-scrollbar-thumb:hover { background: #FFAA00; }
+            ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
             .no-scrollbar::-webkit-scrollbar { display: none; }
+
+            /* Accent Theme CSS variable overrides */
+            html[data-accent="chain"] .text-\\[\\#FFAA00\\],
+            html[data-accent="repeat"] .text-\\[\\#FFAA00\\],
+            html[data-accent="chain"] .text-amber-500,
+            html[data-accent="repeat"] .text-amber-500,
+            html[data-accent="chain"] .text-amber-300,
+            html[data-accent="repeat"] .text-amber-300 { color: var(--accent); }
+
+            html[data-accent="chain"] .hover\\:text-amber-300:hover,
+            html[data-accent="repeat"] .hover\\:text-amber-300:hover { color: var(--accent-hover); }
+
+            html[data-accent="chain"] .bg-\\[\\#FFAA00\\],
+            html[data-accent="repeat"] .bg-\\[\\#FFAA00\\] { background-color: var(--accent); }
+
+            html[data-accent="chain"] .hover\\:bg-\\[\\#FFAA00\\]:hover,
+            html[data-accent="repeat"] .hover\\:bg-\\[\\#FFAA00\\]:hover,
+            html[data-accent="chain"] .hover\\:bg-amber-400:hover,
+            html[data-accent="repeat"] .hover\\:bg-amber-400:hover,
+            html[data-accent="chain"] .hover\\:bg-\\[\\#ffbb33\\]:hover,
+            html[data-accent="repeat"] .hover\\:bg-\\[\\#ffbb33\\]:hover,
+            html[data-accent="chain"] .hover\\:bg-\\[\\#FFC040\\]:hover,
+            html[data-accent="repeat"] .hover\\:bg-\\[\\#FFC040\\]:hover { background-color: var(--accent-hover); }
+
+            html[data-accent="chain"] .bg-\\[\\#FFAA00\\]\\/5,
+            html[data-accent="repeat"] .bg-\\[\\#FFAA00\\]\\/5,
+            html[data-accent="chain"] .hover\\:bg-\\[\\#FFAA00\\]\\/5:hover,
+            html[data-accent="repeat"] .hover\\:bg-\\[\\#FFAA00\\]\\/5:hover { background-color: rgba(var(--accent-rgb), 0.05); }
+
+            html[data-accent="chain"] .bg-\\[\\#FFAA00\\]\\/10,
+            html[data-accent="repeat"] .bg-\\[\\#FFAA00\\]\\/10,
+            html[data-accent="chain"] .bg-amber-500\\/10,
+            html[data-accent="repeat"] .bg-amber-500\\/10 { background-color: rgba(var(--accent-rgb), 0.1); }
+
+            html[data-accent="chain"] .bg-\\[\\#FFAA00\\]\\/15,
+            html[data-accent="repeat"] .bg-\\[\\#FFAA00\\]\\/15 { background-color: rgba(var(--accent-rgb), 0.15); }
+
+            html[data-accent="chain"] .bg-\\[\\#FFAA00\\]\\/20,
+            html[data-accent="repeat"] .bg-\\[\\#FFAA00\\]\\/20 { background-color: rgba(var(--accent-rgb), 0.2); }
+
+            html[data-accent="chain"] .bg-\\[\\#FFAA00\\]\\/80,
+            html[data-accent="repeat"] .bg-\\[\\#FFAA00\\]\\/80 { background-color: rgba(var(--accent-rgb), 0.8); }
+
+            html[data-accent="chain"] .border-\\[\\#FFAA00\\],
+            html[data-accent="repeat"] .border-\\[\\#FFAA00\\] { border-color: var(--accent); }
+
+            html[data-accent="chain"] .ring-\\[\\#FFAA00\\],
+            html[data-accent="repeat"] .ring-\\[\\#FFAA00\\] { --tw-ring-color: var(--accent); }
+
+            html[data-accent="chain"] .border-\\[\\#FFAA00\\]\\/10,
+            html[data-accent="repeat"] .border-\\[\\#FFAA00\\]\\/10 { border-color: rgba(var(--accent-rgb), 0.1); }
+
+            html[data-accent="chain"] .border-\\[\\#FFAA00\\]\\/20,
+            html[data-accent="repeat"] .border-\\[\\#FFAA00\\]\\/20,
+            html[data-accent="chain"] .border-amber-500\\/20,
+            html[data-accent="repeat"] .border-amber-500\\/20 { border-color: rgba(var(--accent-rgb), 0.2); }
+
+            html[data-accent="chain"] .border-\\[\\#FFAA00\\]\\/30,
+            html[data-accent="repeat"] .border-\\[\\#FFAA00\\]\\/30 { border-color: rgba(var(--accent-rgb), 0.3); }
+
+            html[data-accent="chain"] .border-\\[\\#FFAA00\\]\\/40,
+            html[data-accent="repeat"] .border-\\[\\#FFAA00\\]\\/40 { border-color: rgba(var(--accent-rgb), 0.4); }
+
+            html[data-accent="chain"] .border-\\[\\#FFAA00\\]\\/50,
+            html[data-accent="repeat"] .border-\\[\\#FFAA00\\]\\/50 { border-color: rgba(var(--accent-rgb), 0.5); }
+
+            html[data-accent="chain"] .hover\\:border-\\[\\#FFAA00\\]:hover,
+            html[data-accent="repeat"] .hover\\:border-\\[\\#FFAA00\\]:hover { border-color: var(--accent); }
+
+            html[data-accent="chain"] .hover\\:border-\\[\\#FFAA00\\]\\/30:hover,
+            html[data-accent="repeat"] .hover\\:border-\\[\\#FFAA00\\]\\/30:hover { border-color: rgba(var(--accent-rgb), 0.3); }
+
+            html[data-accent="chain"] .hover\\:border-\\[\\#FFAA00\\]\\/40:hover,
+            html[data-accent="repeat"] .hover\\:border-\\[\\#FFAA00\\]\\/40:hover { border-color: rgba(var(--accent-rgb), 0.4); }
+
+            html[data-accent="chain"] .hover\\:border-\\[\\#FFAA00\\]\\/50:hover,
+            html[data-accent="repeat"] .hover\\:border-\\[\\#FFAA00\\]\\/50:hover { border-color: rgba(var(--accent-rgb), 0.5); }
+
+            html[data-accent="chain"] .focus\\:border-\\[\\#FFAA00\\]:focus,
+            html[data-accent="repeat"] .focus\\:border-\\[\\#FFAA00\\]:focus { border-color: var(--accent); }
+
+            html[data-accent="chain"] .shadow-amber-500\\/10,
+            html[data-accent="repeat"] .shadow-amber-500\\/10,
+            html[data-accent="chain"] .shadow-amber-500\\/20,
+            html[data-accent="repeat"] .shadow-amber-500\\/20,
+            html[data-accent="chain"] .shadow-amber-500\\/30,
+            html[data-accent="repeat"] .shadow-amber-500\\/30 { --tw-shadow-color: rgba(var(--accent-rgb), 0.25); }
+
+            /* Compact Table Density */
+            html[data-density="compact"] .impulse-table th {
+                padding: 0.55rem 0.75rem;
+            }
+            html[data-density="compact"] .impulse-table td {
+                padding: 0.45rem 0.75rem;
+                font-size: 11px;
+            }
+            html[data-density="compact"] .impulse-table td img.w-6.h-6 {
+                width: 1.25rem;
+                height: 1.25rem;
+            }
+            html[data-density="compact"] .impulse-density-row {
+                padding-top: 0.55rem;
+                padding-bottom: 0.55rem;
+            }
+
+            /* Preference Button Active States */
+            html[data-density="comfortable"] [data-pref-density="comfortable"],
+            html[data-density="compact"] [data-pref-density="compact"],
+            html[data-ts-mode="relative"] [data-pref-ts="relative"],
+            html[data-ts-mode="exact"] [data-pref-ts="exact"] {
+                background: var(--accent);
+                color: #000000;
+            }
+            html[data-ts-mode="relative"] [data-pref-ts="exact"],
+            html[data-ts-mode="exact"] [data-pref-ts="relative"],
+            html[data-density="comfortable"] [data-pref-density="compact"],
+            html[data-density="compact"] [data-pref-density="comfortable"] {
+                color: #94a3b8;
+            }
+            html[data-accent="impulse"] [data-pref-accent="impulse"],
+            html[data-accent="chain"] [data-pref-accent="chain"],
+            html[data-accent="repeat"] [data-pref-accent="repeat"] {
+                border-color: var(--accent);
+                background-color: rgba(var(--accent-rgb), 0.15);
+                color: #ffffff;
+            }
+            html[data-accent] [data-pref-accent]:not([data-pref-accent="impulse"]):not([data-pref-accent="chain"]):not([data-pref-accent="repeat"]) {
+                color: #94a3b8;
+            }
         </style>
+        <script>
+            (function () {
+                function parseTs(raw) {
+                    if (!raw) return null;
+                    if (/^\\d+$/.test(raw)) return new Date(parseInt(raw, 10));
+                    if (raw.indexOf(' ') !== -1 && raw.indexOf('T') === -1) {
+                        return new Date(raw.replace(' ', 'T') + 'Z');
+                    }
+                    return new Date(raw);
+                }
+                function formatExactParts(date) {
+                    var dateStr = date.toLocaleDateString('en-US', {
+                        month: '2-digit',
+                        day: '2-digit',
+                        year: 'numeric'
+                    });
+                    var timeStr = date.toLocaleTimeString('en-US', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: true
+                    });
+                    return { dateStr: dateStr, timeStr: timeStr, full: dateStr + ' ' + timeStr };
+                }
+                function formatRelative(date) {
+                    var diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
+                    if (diffSec < 45) return 'just now';
+                    var diffMin = Math.floor(diffSec / 60);
+                    if (diffMin < 60) return diffMin + 'm ago';
+                    var diffHr = Math.floor(diffMin / 60);
+                    if (diffHr < 24) return diffHr + 'h ago';
+                    var diffDay = Math.floor(diffHr / 24);
+                    if (diffDay < 30) return diffDay + 'd ago';
+                    var diffMo = Math.floor(diffDay / 30);
+                    if (diffMo < 12) return diffMo + 'mo ago';
+                    return Math.floor(diffDay / 365) + 'y ago';
+                }
+                window.impulseUpdateTimestamps = function () {
+                    var mode = document.documentElement.getAttribute('data-ts-mode') || 'relative';
+                    document.querySelectorAll('[data-timestamp]').forEach(function (el) {
+                        var raw = el.getAttribute('data-timestamp');
+                        var date = parseTs(raw);
+                        if (!date || isNaN(date.getTime())) return;
+                        var exact = formatExactParts(date);
+                        var rel = formatRelative(date);
+                        var style = el.getAttribute('data-timestamp-style');
+                        el.title = mode === 'exact' ? rel : exact.full;
+                        if (style === 'stacked') {
+                            if (mode === 'exact') {
+                                el.innerHTML = '<div class="font-bold">' + exact.dateStr + '</div><div class="text-slate-600">' + exact.timeStr + '</div>';
+                            } else {
+                                el.innerHTML = '<div class="font-bold text-slate-300">' + rel + '</div><div class="text-slate-600">' + exact.timeStr + '</div>';
+                            }
+                        } else if (style === 'opened') {
+                            el.textContent = mode === 'exact' ? 'Opened ' + exact.full : 'Opened ' + rel;
+                        } else {
+                            el.textContent = mode === 'exact' ? exact.full : rel;
+                        }
+                    });
+                };
+                window.impulseUpdateTimers = function () {
+                    var mode = document.documentElement.getAttribute('data-ts-mode') || 'relative';
+                    document.querySelectorAll('[data-expire]').forEach(function (el) {
+                        var expireMs = parseInt(el.getAttribute('data-expire'), 10);
+                        var diff = expireMs - Date.now();
+                        if (diff <= 0) {
+                            el.textContent = 'LOCKED';
+                            el.className = 'text-xs font-bold text-rose-500 mono uppercase';
+                            return;
+                        }
+                        var m = Math.floor(diff / 60000);
+                        var s = Math.floor((diff % 60000) / 1000);
+                        var countdown = m + 'm ' + s + 's';
+                        var exact = formatExactParts(new Date(expireMs)).full;
+                        el.title = mode === 'exact' ? 'Locks in ' + countdown : 'Locks at ' + exact;
+                        el.textContent = mode === 'exact' ? exact : countdown;
+                    });
+                };
+
+                document.addEventListener('DOMContentLoaded', function () {
+                    window.impulseUpdateTimestamps();
+                    window.impulseUpdateTimers();
+                    setInterval(window.impulseUpdateTimers, 1000);
+                    setInterval(window.impulseUpdateTimestamps, 30000);
+
+                    document.querySelectorAll('[data-profile-root]').forEach(function (root) {
+                        var trigger = root.querySelector('[data-profile-trigger]');
+                        var panel = root.querySelector('[data-profile-panel]');
+                        var chevron = root.querySelector('[data-profile-chevron]');
+                        if (!trigger || !panel) return;
+
+                        function setOpen(open) {
+                            panel.classList.toggle('hidden', !open);
+                            trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+                            if (chevron) chevron.style.transform = open ? 'rotate(180deg)' : '';
+                            if (open) {
+                                root.querySelectorAll('[data-return-to]').forEach(function (inp) {
+                                    inp.value = window.location.pathname + window.location.search;
+                                });
+                            }
+                        }
+
+                        trigger.addEventListener('click', function (e) {
+                            e.stopPropagation();
+                            setOpen(panel.classList.contains('hidden'));
+                        });
+                        panel.addEventListener('click', function (e) {
+                            e.stopPropagation();
+                        });
+                        document.addEventListener('click', function () {
+                            setOpen(false);
+                        });
+                        document.addEventListener('keydown', function (e) {
+                            if (e.key === 'Escape') setOpen(false);
+                        });
+                    });
+
+                    document.querySelectorAll('[data-pref-density]').forEach(function (btn) {
+                        btn.addEventListener('click', function () {
+                            var val = btn.getAttribute('data-pref-density');
+                            localStorage.setItem('impulse_density', val);
+                            document.documentElement.setAttribute('data-density', val);
+                        });
+                    });
+                    document.querySelectorAll('[data-pref-ts]').forEach(function (btn) {
+                        btn.addEventListener('click', function () {
+                            var val = btn.getAttribute('data-pref-ts');
+                            localStorage.setItem('impulse_ts_mode', val);
+                            document.documentElement.setAttribute('data-ts-mode', val);
+                            window.impulseUpdateTimestamps();
+                            window.impulseUpdateTimers();
+                        });
+                    });
+                    document.querySelectorAll('[data-pref-accent]').forEach(function (btn) {
+                        btn.addEventListener('click', function () {
+                            var val = btn.getAttribute('data-pref-accent');
+                            localStorage.setItem('impulse_accent', val);
+                            document.documentElement.setAttribute('data-accent', val);
+                        });
+                    });
+                });
+            })();
+        </script>
     </head>
 `
 
@@ -1160,6 +1927,14 @@ app.get('/', async (req, res) => {
     } catch (e) {}
   }
 
+  // Sort active server first if selected
+  const activeGuildId = req.navCtx?.activeGuildId || null
+  if (activeGuildId) {
+    authorizedGuilds.sort((a, b) =>
+      a.guild_id === activeGuildId ? -1 : b.guild_id === activeGuildId ? 1 : 0
+    )
+  }
+
   // Scope all activity and stats to only the guilds this user can access
   const authorizedGuildIds = authorizedGuilds.map(g => g.guild_id)
 
@@ -1221,7 +1996,7 @@ app.get('/', async (req, res) => {
       ${getHead('Impulse | No Server Access')}
       <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6 md:p-8">
       <div class="max-w-3xl mx-auto">
-          ${getNav('overview', req.user)}
+          ${getNav('overview', req)}
           <div class="text-center py-16">
               <div class="inline-block relative mb-8">
                   <div class="absolute inset-0 bg-[#FFAA00] blur-2xl opacity-20 rounded-full"></div>
@@ -1293,7 +2068,7 @@ app.get('/', async (req, res) => {
     ${getHead('Impulse | Dashboard Overview')}
     <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-4 md:p-8">
         <div class="max-w-6xl mx-auto">
-            ${getNav('overview', req.user)}
+            ${getNav('overview', req)}
 
             <div class="mb-10">
                 <h1 class="text-3xl md:text-4xl font-black text-white uppercase tracking-tighter mb-2">
@@ -1349,16 +2124,28 @@ app.get('/', async (req, res) => {
                 <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                     ${authorizedGuilds
                       .slice(0, 6)
-                      .map(
-                        s => `
-                        <div class="bg-slate-900/40 backdrop-blur-md p-6 rounded-2xl border border-slate-800/50 hover:border-[#FFAA00]/30 transition shadow-lg">
-                            <div class="flex items-center justify-between mb-4">
+                      .map(s => {
+                        const isActiveServer = s.guild_id === activeGuildId
+                        return `
+                        <div class="bg-slate-900/40 backdrop-blur-md p-6 rounded-2xl border ${
+                          isActiveServer
+                            ? 'border-[#FFAA00]/40 shadow-lg shadow-amber-500/10'
+                            : 'border-slate-800/50 hover:border-[#FFAA00]/30 shadow-lg'
+                        } transition">
+                            <div class="flex items-center justify-between gap-2 mb-4">
                                 <h3 class="text-[#FFAA00] uppercase text-[10px] font-black tracking-widest opacity-80 truncate flex-1">${sanitize(
                                   s.guild_name
                                 )}</h3>
-                                <span class="text-[8px] bg-slate-800 px-2 py-1 rounded text-slate-500 font-bold">${
-                                  s.snippetCount
-                                } SNIPPETS</span>
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                    ${
+                                      isActiveServer
+                                        ? '<span class="text-[8px] bg-[#FFAA00]/15 border border-[#FFAA00]/30 px-2 py-0.5 rounded text-[#FFAA00] font-black uppercase tracking-wider">ACTIVE</span>'
+                                        : ''
+                                    }
+                                    <span class="text-[8px] bg-slate-800 px-2 py-1 rounded text-slate-500 font-bold">${
+                                      s.snippetCount
+                                    } SNIPPETS</span>
+                                </div>
                             </div>
                             <div class="space-y-2">
                                 ${
@@ -1381,7 +2168,7 @@ app.get('/', async (req, res) => {
                                 }
                             </div>
                         </div>`
-                      )
+                      })
                       .join('')}
                 </div>
             </div>
@@ -1399,8 +2186,8 @@ app.get('/', async (req, res) => {
                     ${recentLogs
                       .map(l => {
                         return `
-                        <div class="p-4 hover:bg-[#FFAA00]/5 transition flex items-center gap-4">
-                            <div class="hidden md:block text-[10px] mono text-slate-600 w-20 text-right shrink-0" data-timestamp="${
+                        <div class="p-4 impulse-density-row hover:bg-[#FFAA00]/5 transition flex items-center gap-4">
+                            <div class="hidden md:block text-[10px] mono text-slate-600 w-28 text-right shrink-0" data-timestamp="${
                               l.timestamp
                             }">
                                 --:--:--
@@ -1552,43 +2339,6 @@ app.get('/', async (req, res) => {
                 updateUptime();
             </script>
         </div>
-        <script>
-            function updateTimers() {
-                document.querySelectorAll('[data-expire]').forEach(el => {
-                    const diff = parseInt(el.getAttribute('data-expire')) - Date.now();
-                    if (diff <= 0) {
-                        el.innerText = "LOCKED";
-                        el.className = "text-xs font-bold text-rose-500 mono uppercase";
-                    } else {
-                        const m = Math.floor(diff / 60000);
-                        const s = Math.floor((diff % 60000) / 1000);
-                        el.innerText = m + "m " + s + "s";
-                    }
-                });
-            }
-            
-            function updateTimestamps() {
-                document.querySelectorAll('[data-timestamp]').forEach(el => {
-                    const timestamp = el.getAttribute('data-timestamp');
-                    // If the DB date doesn't have a 'Z', browser might think it's local. 
-                    // We force it to UTC by adding 'Z' if it's missing, then the browser converts to local.
-                    const date = new Date(timestamp.includes(' ') ? timestamp.replace(' ', 'T') + 'Z' : timestamp);
-                    
-                    const timeStr = date.toLocaleString(undefined, {
-                        month: '2-digit',
-                        day: '2-digit',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        hour12: true
-                    });
-                    el.innerText = timeStr;
-                });
-            }
-            
-            setInterval(updateTimers, 1000); 
-            updateTimers();
-            updateTimestamps();
-        </script>
     </body></html>`)
 })
 
@@ -1596,8 +2346,9 @@ app.get('/logs', async (req, res) => {
   if (!req.isAuthenticated()) return res.redirect('/auth/discord')
 
   const filterActions = [].concat(req.query.action || [])
-  const filterGuilds = [].concat(req.query.guild || [])
+  const rawFilterGuilds = [].concat(req.query.guild || [])
   const filterUsers = [].concat(req.query.user || [])
+  const showAllGuilds = req.query.all === '1'
 
   const managedGuildIds = await getManagedGuilds(req.user.id)
 
@@ -1608,6 +2359,24 @@ app.get('/logs', async (req, res) => {
         "You don't have permission to view logs from any servers."
       )
     )
+  }
+
+  const activeGuildId = req.navCtx?.activeGuildId || null
+  const filterGuilds =
+    rawFilterGuilds.length > 0
+      ? rawFilterGuilds.filter(id => managedGuildIds.includes(id))
+      : !showAllGuilds && filterUsers.length === 0 && activeGuildId
+      ? [activeGuildId]
+      : []
+
+  const buildLogsHref = ({ actions = filterActions, guilds = filterGuilds, users = filterUsers, all = false } = {}) => {
+    const params = new URLSearchParams()
+    actions.forEach(a => params.append('action', a))
+    guilds.forEach(g => params.append('guild', g))
+    users.forEach(u => params.append('user', u))
+    if (all || (guilds.length === 0 && users.length === 0)) params.set('all', '1')
+    const qs = params.toString()
+    return qs ? `/logs?${qs}` : '/logs'
   }
 
   let query = `SELECT * FROM audit_logs WHERE guild_id IN (${managedGuildIds
@@ -1706,7 +2475,7 @@ app.get('/logs', async (req, res) => {
     ${getHead('Impulse | Audit Logs')}
     <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6 md:p-8">
         <div class="max-w-7xl mx-auto">
-            ${getNav('logs', req.user)}
+            ${getNav('logs', req)}
 
             <div class="mb-8">
                 <h1 class="text-3xl md:text-4xl font-black text-white uppercase tracking-tighter mb-2">
@@ -1721,10 +2490,7 @@ app.get('/logs', async (req, res) => {
     <div>
         <p class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Action Type</p>
         <div class="flex flex-wrap gap-2">
-            <a href="/logs?${new URLSearchParams({
-              guild: filterGuilds,
-              user: filterUsers
-            }).toString()}"
+            <a href="${buildLogsHref({ actions: [] })}"
                class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
                  filterActions.length === 0
                    ? 'bg-[#FFAA00] text-black shadow-lg shadow-amber-500/30'
@@ -1735,16 +2501,12 @@ app.get('/logs', async (req, res) => {
             ${allActions
               .map(act => {
                 const active = filterActions.includes(act)
-                const params = new URLSearchParams()
                 const currentActions = active
                   ? filterActions.filter(a => a !== act)
                   : [...filterActions, act]
-                currentActions.forEach(a => params.append('action', a))
-                filterGuilds.forEach(g => params.append('guild', g))
-                filterUsers.forEach(u => params.append('user', u))
 
                 return `
-                <a href="/logs?${params.toString()}"
+                <a href="${buildLogsHref({ actions: currentActions })}"
                    class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
                      active
                        ? 'bg-[#FFAA00] text-black shadow-md shadow-amber-500/30'
@@ -1761,10 +2523,7 @@ app.get('/logs', async (req, res) => {
     <div>
         <p class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Server</p>
         <div class="flex flex-wrap gap-2">
-            <a href="/logs?${new URLSearchParams({
-              action: filterActions,
-              user: filterUsers
-            }).toString()}"
+            <a href="${buildLogsHref({ guilds: [], all: true })}"
                class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
                  filterGuilds.length === 0
                    ? 'bg-[#FFAA00] text-black shadow-lg shadow-amber-500/30'
@@ -1775,22 +2534,21 @@ app.get('/logs', async (req, res) => {
             ${managedGuilds
               .map(g => {
                 const active = filterGuilds.includes(g.id)
-                const params = new URLSearchParams()
                 const currentGuilds = active
                   ? filterGuilds.filter(id => id !== g.id)
                   : [...filterGuilds, g.id]
-                currentGuilds.forEach(id => params.append('guild', id))
-                filterActions.forEach(a => params.append('action', a))
-                filterUsers.forEach(u => params.append('user', u))
 
                 return `
-                <a href="/logs?${params.toString()}"
+                <a href="${buildLogsHref({
+                  guilds: currentGuilds,
+                  all: currentGuilds.length === 0
+                })}"
                    class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
                      active
                        ? 'bg-[#FFAA00] text-black shadow-md shadow-amber-500/30'
                        : 'bg-slate-800/70 text-slate-400 hover:bg-slate-700'
                    } border border-slate-700">
-                    ${g.name}
+                    ${sanitize(g.name)}
                 </a>`
               })
               .join('')}
@@ -1801,10 +2559,7 @@ app.get('/logs', async (req, res) => {
     <div>
         <p class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">User</p>
         <div class="flex flex-wrap gap-2">
-            <a href="/logs?${new URLSearchParams({
-              action: filterActions,
-              guild: filterGuilds
-            }).toString()}"
+            <a href="${buildLogsHref({ users: [] })}"
                class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
                  filterUsers.length === 0
                    ? 'bg-[#FFAA00] text-black shadow-lg shadow-amber-500/30'
@@ -1817,22 +2572,18 @@ app.get('/logs', async (req, res) => {
                 ? userList
                     .map(u => {
                       const active = filterUsers.includes(u.user_id)
-                      const params = new URLSearchParams()
                       const currentUsers = active
                         ? filterUsers.filter(id => id !== u.user_id)
                         : [...filterUsers, u.user_id]
-                      currentUsers.forEach(id => params.append('user', id))
-                      filterActions.forEach(a => params.append('action', a))
-                      filterGuilds.forEach(g => params.append('guild', g))
 
                       return `
-                <a href="/logs?${params.toString()}"
+                <a href="${buildLogsHref({ users: currentUsers })}"
                    class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
                      active
                        ? 'bg-purple-600/80 text-white shadow-md shadow-purple-500/30'
                        : 'bg-slate-800/70 text-slate-400 hover:bg-slate-700'
                    } border border-slate-700">
-                    @${u.user_name || 'Unknown'}
+                    @${sanitize(u.user_name || 'Unknown')}
                 </a>`
                     })
                     .join('')
@@ -1845,7 +2596,7 @@ app.get('/logs', async (req, res) => {
 
     <!-- Clear Filters + Active Filters Summary -->
     <div class="flex flex-wrap items-center gap-4 pt-4 border-t border-slate-800/70">
-        <a href="/logs"
+        <a href="/logs?all=1"
            class="px-5 py-2 bg-rose-900/60 hover:bg-rose-800/80 text-rose-300 text-[11px] font-black uppercase rounded-lg border border-rose-800/50 transition-all shadow-sm">
             Clear All Filters
         </a>
@@ -1892,7 +2643,7 @@ app.get('/logs', async (req, res) => {
 
             <div class="bg-slate-900/40 rounded-2xl border border-slate-800 overflow-hidden shadow-2xl">
                 <div class="overflow-x-auto">
-                    <table class="w-full text-left border-collapse min-w-[800px]">
+                    <table class="w-full text-left border-collapse min-w-[800px] impulse-table">
                         <thead class="bg-slate-900/60 border-b border-slate-800">
                             <tr>
                                 <th class="p-4 text-[10px] font-black uppercase text-slate-500 tracking-widest">Timestamp</th>
@@ -1931,7 +2682,9 @@ app.get('/logs', async (req, res) => {
 
                                       return `
                                 <tr class="hover:bg-white/5 transition-colors">
-                                    <td class="p-4 text-[10px] text-slate-500 whitespace-nowrap font-mono">
+                                    <td class="p-4 text-[10px] text-slate-500 whitespace-nowrap font-mono" data-timestamp="${sanitize(
+                                      l.timestamp
+                                    )}" data-timestamp-style="stacked">
                                         <div class="font-bold">${formattedDate}</div>
                                         <div class="text-slate-600">${formattedTime}</div>
                                     </td>
@@ -2162,7 +2915,7 @@ app.get('/snippets', async (req, res) => {
         'Snippets'
       )} <body class="bg-[#0b0f1a] text-white p-8">${getNav(
         'snippets',
-        req.user
+        req
       )} <p>No snippets found or no server access.</p></body></html>`
     )
   }
@@ -2183,7 +2936,7 @@ app.get('/snippets', async (req, res) => {
     ${getHead('Impulse | Snippets')}
     <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6">
         <div class="max-w-6xl mx-auto">
-            ${getNav('snippets', req.user)}
+            ${getNav('snippets', req)}
 
             <div class="flex items-center justify-between mb-8">
                 <div>
@@ -2288,7 +3041,7 @@ app.get('/snippets/new', (req, res) => {
     </style>
     <body class="bg-[#0b0f1a] text-slate-200 p-6">
         <div class="max-w-7xl mx-auto">
-            ${getNav('snippets', req.user)}
+            ${getNav('snippets', req)}
             
             <div class="mb-8 flex justify-between items-end">
                 <div>
@@ -2306,13 +3059,28 @@ app.get('/snippets/new', (req, res) => {
                         <div class="bg-slate-900/50 p-4 rounded-xl border border-slate-800">
                             <label class="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2 block">Target Server</label>
                             <select name="guild_id" required class="w-full bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs font-bold text-white focus:border-[#FFAA00] outline-none">
-                                <option value="" disabled selected>Choose server...</option>
-                                ${guilds
-                                  .map(
-                                    g =>
-                                      `<option value="${g.guild_id}">${sanitize(g.guild_name)}</option>`
+                                ${(() => {
+                                  const activeGuildId =
+                                    req.navCtx?.activeGuildId || null
+                                  const hasMatch = guilds.some(
+                                    g => g.guild_id === activeGuildId
                                   )
-                                  .join('')}
+                                  return `
+                                    <option value="" disabled ${
+                                      hasMatch ? '' : 'selected'
+                                    }>Choose server...</option>
+                                    ${guilds
+                                      .map(
+                                        g =>
+                                          `<option value="${g.guild_id}" ${
+                                            g.guild_id === activeGuildId
+                                              ? 'selected'
+                                              : ''
+                                          }>${sanitize(g.guild_name)}</option>`
+                                      )
+                                      .join('')}
+                                  `
+                                })()}
                             </select>
                         </div>
                         <div class="bg-slate-900/50 p-4 rounded-xl border border-slate-800">
@@ -2644,7 +3412,7 @@ app.get('/snippets/edit/:id', async (req, res) => {
     ${getHead('Impulse | Edit Snippet')}
     <body class="bg-[#0b0f1a] text-slate-200 p-6">
         <div class="max-w-6xl mx-auto">
-            ${getNav('snippets', req.user)}
+            ${getNav('snippets', req)}
             
             <div class="mb-8">
                 <h1 class="text-3xl font-black text-white uppercase tracking-tighter text-[#FFAA00]">Edit Snippet</h1>
@@ -2943,48 +3711,39 @@ app.get('/fun', async (req, res) => {
   if (managedGuilds.length === 0)
     return res.send(getErrorPage('No Access', 'Admin/Helper role required.'))
 
-  const selectedGuildId = req.query.guild || managedGuilds[0]
+  const selectedGuildId =
+    req.query.guild && managedGuilds.includes(req.query.guild)
+      ? req.query.guild
+      : req.navCtx?.activeGuildId || managedGuilds[0]
   const settings = getSettings(selectedGuildId)
   const triggers = db
     .prepare('SELECT * FROM reaction_triggers WHERE guild_id = ?')
     .all(selectedGuildId)
   const funEnabled = settings?.fun_features_enabled !== 0
 
-  const guildNames = managedGuilds.map(id => {
-    const g = client.guilds.cache.get(id)
-    return { id, name: g ? g.name : id }
-  })
+  const selectedGuildObj = client.guilds.cache.get(selectedGuildId)
+  const selectedGuildName = selectedGuildObj
+    ? selectedGuildObj.name
+    : selectedGuildId
 
   res.send(`
         <html>
         ${getHead('Impulse | Fun Features')}
         <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6">
             <div class="max-w-6xl mx-auto">
-                ${getNav('fun', req.user)}
+                ${getNav('fun', req)}
                 
-                <div class="flex items-center justify-between mb-8">
+                <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
                     <div>
                         <h1 class="text-3xl font-black text-white uppercase tracking-tighter">Fun <span class="text-[#FFAA00]">Features</span></h1>
                         <p class="text-xs text-slate-500 uppercase font-bold tracking-widest">Reaction Triggers & Auto-Replies</p>
                     </div>
-                    <div class="flex items-center gap-3">
-                        ${
-                          guildNames.length > 1
-                            ? `
-                        <select onchange="window.location='/fun?guild='+this.value" class="bg-slate-900 border border-slate-700 text-white text-xs font-bold px-3 py-2 rounded-lg outline-none focus:border-[#FFAA00]">
-                            ${guildNames
-                              .map(
-                                g =>
-                                  `<option value="${g.id}" ${
-                                    g.id === selectedGuildId ? 'selected' : ''
-                                  }>${sanitize(g.name)}</option>`
-                              )
-                              .join('')}
-                        </select>`
-                            : `<span class="text-[10px] font-black text-slate-500 uppercase">${sanitize(
-                                guildNames[0]?.name || 'Server'
-                              )}</span>`
-                        }
+                    <div class="flex items-center gap-3 flex-wrap">
+                        <span class="text-[10px] font-black uppercase tracking-widest bg-slate-900/70 border border-slate-800 px-3.5 py-2 rounded-xl text-slate-400">
+                            Server: <span class="text-[#FFAA00]">${sanitize(
+                              selectedGuildName
+                            )}</span>
+                        </span>
                         <form method="POST" action="/fun/toggle?guild=${selectedGuildId}" class="m-0">
                             ${csrfInput(req)}
                             <button type="submit" class="flex items-center gap-3 bg-slate-900/50 px-4 py-2 rounded-2xl border border-slate-800 cursor-pointer hover:border-[#FFAA00]/30 transition">
@@ -3922,7 +4681,14 @@ app.get('/metrics/leaderboard', async (req, res) => {
   const managedGuildIds = await getManagedGuilds(req.user.id)
   if (managedGuildIds.length === 0) return res.redirect('/metrics')
 
-  const selectedGuildId = req.query.guild || managedGuildIds[0]
+  const selectedGuildId =
+    req.query.guild && managedGuildIds.includes(req.query.guild)
+      ? req.query.guild
+      : req.navCtx?.activeGuildId || managedGuildIds[0]
+  const selectedGuildObj = client.guilds.cache.get(selectedGuildId)
+  const selectedGuildName = selectedGuildObj
+    ? selectedGuildObj.name
+    : selectedGuildId
 
   const responseTimes = db
     .prepare(
@@ -4063,14 +4829,21 @@ app.get('/metrics/leaderboard', async (req, res) => {
         </style>
         <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6 md:p-8">
         <div class="max-w-5xl mx-auto">
-            ${getNav('metrics', req.user)}
+            ${getNav('metrics', req)}
 
-            <div class="flex items-center justify-between mb-8">
+            <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
                 <div>
                     <h1 class="text-3xl font-black text-white uppercase tracking-tighter">Helper <span class="text-[#FFAA00]">Leaderboard</span></h1>
                     <p class="text-xs text-slate-500 uppercase font-bold tracking-widest">First response rankings • Customize your card below</p>
                 </div>
-                <a href="/metrics?guild=${selectedGuildId}" class="text-[9px] font-black text-slate-500 uppercase tracking-widest hover:text-white transition">← Back to Metrics</a>
+                <div class="flex items-center gap-3">
+                    <span class="text-[10px] font-black uppercase tracking-widest bg-slate-900/70 border border-slate-800 px-3 py-1.5 rounded-xl text-slate-400">
+                        Server: <span class="text-[#FFAA00]">${sanitize(
+                          selectedGuildName
+                        )}</span>
+                    </span>
+                    <a href="/metrics?guild=${selectedGuildId}" class="text-[9px] font-black text-slate-500 uppercase tracking-widest hover:text-white transition">← Back to Metrics</a>
+                </div>
             </div>
 
             <!-- Profile Editor (only shows if logged in user is on the leaderboard) -->
@@ -4620,11 +5393,14 @@ app.get('/metrics', async (req, res) => {
   if (managedGuildIds.length === 0)
     return res.send(getErrorPage('No Access', 'No managed servers found.'))
 
-  const selectedGuildId = req.query.guild || managedGuildIds[0]
-  const guildNames = managedGuildIds.map(id => {
-    const g = client.guilds.cache.get(id)
-    return { id, name: g ? g.name : id }
-  })
+  const selectedGuildId =
+    req.query.guild && managedGuildIds.includes(req.query.guild)
+      ? req.query.guild
+      : req.navCtx?.activeGuildId || managedGuildIds[0]
+  const selectedGuildObj = client.guilds.cache.get(selectedGuildId)
+  const selectedGuildName = selectedGuildObj
+    ? selectedGuildObj.name
+    : selectedGuildId
 
   // Only count responses under 24h — late responses are recorded but excluded from rankings
   const responseTimes = db
@@ -4744,7 +5520,7 @@ app.get('/metrics', async (req, res) => {
         ${getHead('Impulse | Metrics')}
         <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6 md:p-8">
         <div class="max-w-7xl mx-auto">
-            ${getNav('metrics', req.user)}
+            ${getNav('metrics', req)}
 
             <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
                 <div>
@@ -4754,26 +5530,15 @@ app.get('/metrics', async (req, res) => {
                     <p class="text-xs text-slate-500 uppercase font-bold tracking-widest">Analytics • Response Times • Activity</p>
                 </div>
                 <div class="flex items-center gap-3 flex-wrap">
+                    <span class="text-[10px] font-black uppercase tracking-widest bg-slate-900/70 border border-slate-800 px-3.5 py-2 rounded-xl text-slate-400">
+                        Server: <span class="text-[#FFAA00]">${sanitize(
+                          selectedGuildName
+                        )}</span>
+                    </span>
                     <a href="/metrics/leaderboard?guild=${selectedGuildId}" class="inline-flex items-center gap-2 bg-[#FFAA00] hover:bg-[#FFC040] text-black px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition shadow-lg shadow-amber-500/10">
                         <img src="/assets/ranks/1st.png" alt="" class="w-4 h-4 object-contain">
                         Helper Leaderboard →
                     </a>
-                    ${
-                      guildNames.length > 1
-                        ? `
-                    <select onchange="window.location='/metrics?guild='+this.value" 
-                        class="bg-slate-900 border border-slate-700 text-white text-xs font-bold px-3 py-2.5 rounded-xl outline-none focus:border-[#FFAA00]">
-                        ${guildNames
-                          .map(
-                            g =>
-                              `<option value="${g.id}" ${
-                                g.id === selectedGuildId ? 'selected' : ''
-                              }>${sanitize(g.name)}</option>`
-                          )
-                          .join('')}
-                    </select>`
-                        : ''
-                    }
                 </div>
             </div>
 
@@ -5029,7 +5794,7 @@ app.get('/metrics', async (req, res) => {
                         ${activeEscalations
                           .map(
                             e => `
-                            <div class="p-4 hover:bg-red-900/5 transition flex items-center justify-between gap-4">
+                            <div class="p-4 impulse-density-row hover:bg-red-900/5 transition flex items-center justify-between gap-4">
                                 <div class="flex-1 min-w-0">
                                     <p class="text-xs font-bold text-slate-200 truncate">${sanitize(
                                       e.details
@@ -5037,11 +5802,11 @@ app.get('/metrics', async (req, res) => {
                                         ?.replace('Unanswered 24h+: ', '') ||
                                         'Unknown thread'
                                     )}</p>
-                                    <p class="text-[10px] text-slate-500 mt-0.5">Opened ${new Date(
+                                    <p class="text-[10px] text-slate-500 mt-0.5" data-timestamp="${sanitize(
                                       e.created_at
-                                    ).toLocaleString()} (${Math.floor(
-                                      (Date.now() - e.created_at) / 3600000
-                                    )}h ago)</p>
+                                    )}" data-timestamp-style="opened">Opened ${new Date(
+                                      e.created_at
+                                    ).toLocaleString()}</p>
                                 </div>
                                 <a href="https://discord.com/channels/${selectedGuildId}/${
                               e.thread_id
@@ -5107,7 +5872,7 @@ app.get('/metrics', async (req, res) => {
                             ${activeTimers
                               .map(
                                 t => `
-                                <div class="p-4 hover:bg-white/5 transition flex flex-wrap items-center justify-between gap-4">
+                                <div class="p-4 impulse-density-row hover:bg-white/5 transition flex flex-wrap items-center justify-between gap-4">
                                     <div class="min-w-0 flex-1">
                                         <p class="text-xs font-bold text-white truncate">${sanitize(
                                           getReadableName(
@@ -5143,23 +5908,6 @@ app.get('/metrics', async (req, res) => {
             })()}
 
         </div>
-        <script>
-            function updateTimers() {
-                document.querySelectorAll('[data-expire]').forEach(el => {
-                    const diff = parseInt(el.getAttribute('data-expire')) - Date.now();
-                    if (diff <= 0) {
-                        el.innerText = "LOCKED";
-                        el.className = "text-sm font-black text-rose-500 mono uppercase";
-                    } else {
-                        const m = Math.floor(diff / 60000);
-                        const s = Math.floor((diff % 60000) / 1000);
-                        el.innerText = m + "m " + s + "s";
-                    }
-                });
-            }
-            setInterval(updateTimers, 1000);
-            updateTimers();
-        </script>
         </body></html>
     `)
 })
@@ -5224,7 +5972,7 @@ app.get('/commands', (req, res) => {
     ${getHead('Impulse | Command Reference')}
     <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6 md:p-8">
         <div class="max-w-5xl mx-auto">
-            ${req.isAuthenticated() ? getNav('overview', req.user) : `
+            ${req.isAuthenticated() ? getNav('overview', req) : `
                 <div class="flex items-center justify-between mb-10">
                     <div class="flex items-center gap-3">
                         <img src="${client.user?.displayAvatarURL() || 'https://cdn.discordapp.com/embed/avatars/0.png'}" class="w-10 h-10 rounded-xl border border-[#FFAA00]/30">
