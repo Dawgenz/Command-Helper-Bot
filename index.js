@@ -373,7 +373,12 @@ function getNav (activePage, reqOrUser) {
   const permissionsRefreshed = Boolean(ctx?.permissionsRefreshed)
   const returnTo = sanitize(req?.originalUrl || '/')
   const avatarUrl = getUserAvatarUrl(user)
-  const displayName = helperProfile?.display_name || user?.username || 'User'
+  const realUsername = user?.username || 'user'
+  const mainName =
+    helperProfile?.display_name ||
+    ctx?.activeDisplayName ||
+    user?.global_name ||
+    realUsername
   const headerBanner =
     helperProfile?.banner_gradient ||
     'linear-gradient(135deg, rgba(var(--accent-rgb), 0.35), rgba(15, 23, 42, 0.95))'
@@ -390,12 +395,14 @@ function getNav (activePage, reqOrUser) {
                     aria-haspopup="true"
                     class="flex items-center gap-2.5 sm:gap-3 bg-slate-900/80 hover:bg-slate-900 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-full border border-slate-800 hover:border-[#FFAA00]/40 shadow-xl transition-all cursor-pointer">
                 <div class="text-right min-w-0">
-                    <p class="text-[11px] font-black text-white uppercase leading-none truncate max-w-[110px] sm:max-w-[140px]">${sanitize(
-                      user.username
+                    <p class="text-[11px] font-black text-white leading-none truncate max-w-[115px] sm:max-w-[150px]">${sanitize(
+                      mainName
                     )}</p>
-                    <p class="text-[9px] font-bold text-[#FFAA00] uppercase tracking-wider leading-none mt-1 truncate max-w-[110px] sm:max-w-[140px]">${sanitize(
-                      activeGuild ? activeGuild.name : clearance.label
-                    )}</p>
+                    <p class="text-[9px] font-bold text-[#FFAA00] leading-none mt-1 truncate max-w-[115px] sm:max-w-[150px]">@${sanitize(
+                      realUsername
+                    )}${
+                      activeGuild ? ` • ${sanitize(activeGuild.name)}` : ''
+                    }</p>
                 </div>
                 <img src="${avatarUrl}" class="w-8 h-8 rounded-full border-2 border-[#FFAA00] shrink-0 object-cover">
                 <svg data-profile-chevron class="w-3.5 h-3.5 text-slate-400 transition-transform duration-200 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -404,46 +411,51 @@ function getNav (activePage, reqOrUser) {
             </button>
 
             <div data-profile-panel
-                 class="hidden absolute right-0 mt-3 w-[min(23rem,calc(100vw-2rem))] bg-[#0f172a]/95 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl shadow-black/60 overflow-hidden z-50 text-left">
+                 class="hidden absolute right-0 mt-2.5 w-[min(21.5rem,calc(100vw-2rem))] max-h-[calc(100vh-5.5rem)] overflow-y-auto bg-[#0f172a]/95 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl shadow-black/60 z-50 text-left">
                 <!-- 1. Personal Helper Card & Quick Stats -->
                 <div class="relative border-b border-slate-800/80">
-                    <div class="h-12 w-full opacity-90" style="background: ${sanitize(
+                    <div class="h-9 w-full relative z-0 rounded-t-2xl" style="background: ${sanitize(
                       headerBanner
                     )}"></div>
-                    <div class="px-4 pb-4 -mt-6">
-                        <div class="flex items-end justify-between gap-3">
-                            <div class="flex items-end gap-3 min-w-0">
-                                <img src="${avatarUrl}" class="w-12 h-12 rounded-xl border-2 border-[#0f172a] ring-2 ring-[#FFAA00] bg-slate-900 shrink-0 object-cover">
-                                <div class="min-w-0 pb-0.5">
-                                    <p class="text-xs font-black text-white truncate flex items-center gap-1.5">
-                                        <span>${sanitize(displayName)}</span>
-                                        ${
-                                          helperProfile?.badge
-                                            ? renderBadge(
-                                                helperProfile.badge,
-                                                'w-4 h-4'
-                                              )
-                                            : ''
-                                        }
-                                    </p>
-                                    <span class="inline-block mt-1 px-2 py-0.5 rounded-md border text-[9px] font-black uppercase tracking-wider ${
+                    <div class="relative z-10 px-3.5 pb-3 -mt-5">
+                        <div class="flex items-end gap-2.5 min-w-0">
+                            <img src="${avatarUrl}" class="w-11 h-11 rounded-xl border-2 border-[#0f172a] ring-2 ring-[#FFAA00] bg-slate-900 shrink-0 object-cover shadow-lg">
+                            <div class="min-w-0 flex-1 pt-5">
+                                <p class="text-xs font-black text-white truncate flex items-center gap-1.5 leading-tight">
+                                    <span class="truncate">${sanitize(
+                                      mainName
+                                    )}</span>
+                                    ${
+                                      helperProfile?.badge
+                                        ? renderBadge(
+                                            helperProfile.badge,
+                                            'w-3.5 h-3.5'
+                                          )
+                                        : ''
+                                    }
+                                </p>
+                                <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
+                                    <span class="text-[10px] font-bold text-slate-400 mono truncate">@${sanitize(
+                                      realUsername
+                                    )}</span>
+                                    <span class="px-1.5 py-0.5 rounded border text-[8px] font-black uppercase tracking-wider leading-none ${
                                       clearance.badgeClass
                                     }">${sanitize(clearance.label)}</span>
                                 </div>
                             </div>
                         </div>
 
-                        <div class="mt-3 flex items-center justify-between gap-2 bg-slate-950/60 border border-slate-800/80 rounded-xl px-3 py-2">
+                        <div class="mt-2.5 flex items-center justify-between gap-2 bg-slate-950/60 border border-slate-800/80 rounded-xl px-2.5 py-1.5">
                             <div>
-                                <p class="text-[8px] font-black text-slate-500 uppercase tracking-widest">Leaderboard Rank</p>
+                                <p class="text-[8px] font-black text-slate-500 uppercase tracking-widest leading-none">Rank</p>
                                 ${
                                   rankInfo.rank > 0
-                                    ? `<p class="text-xs font-black text-white mono">#${rankInfo.rank} <span class="text-[10px] text-slate-500 font-bold">of ${rankInfo.totalRanked} • ${rankInfo.count} resp</span></p>`
-                                    : `<p class="text-[11px] font-bold text-slate-400">Unranked <span class="text-[9px] text-slate-600">(0 responses)</span></p>`
+                                    ? `<p class="text-[11px] font-black text-white mono mt-0.5">#${rankInfo.rank} <span class="text-[9px] text-slate-500 font-bold">of ${rankInfo.totalRanked} • ${rankInfo.count} resp</span></p>`
+                                    : `<p class="text-[10px] font-bold text-slate-400 mt-0.5">Unranked</p>`
                                 }
                             </div>
                             <a href="${leaderboardHref}"
-                               class="shrink-0 text-[9px] font-black uppercase tracking-wider bg-[#FFAA00]/10 hover:bg-[#FFAA00] text-[#FFAA00] hover:text-black border border-[#FFAA00]/30 px-2.5 py-1.5 rounded-lg transition-all">
+                               class="shrink-0 text-[9px] font-black uppercase tracking-wider bg-[#FFAA00]/10 hover:bg-[#FFAA00] text-[#FFAA00] hover:text-black border border-[#FFAA00]/30 px-2.5 py-1 rounded-lg transition-all">
                                 Customize Rank Card
                             </a>
                         </div>
@@ -451,12 +463,12 @@ function getNav (activePage, reqOrUser) {
                 </div>
 
                 <!-- 2. Global Server Switcher -->
-                <div class="px-4 py-3 border-b border-slate-800/80 bg-slate-900/40">
-                    <div class="flex items-center justify-between mb-1.5">
+                <div class="px-3.5 py-2.5 border-b border-slate-800/80 bg-slate-900/40">
+                    <div class="flex items-center justify-between mb-1">
                         <label class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Active Server</label>
                         ${
                           permissionsRefreshed
-                            ? '<span class="text-[9px] font-black text-emerald-400 uppercase tracking-wider">● Permissions Synced</span>'
+                            ? '<span class="text-[9px] font-black text-emerald-400 uppercase tracking-wider">● Synced</span>'
                             : `<span class="text-[9px] font-bold text-slate-600">${managedGuilds.length} server${
                                 managedGuilds.length === 1 ? '' : 's'
                               }</span>`
@@ -470,7 +482,7 @@ function getNav (activePage, reqOrUser) {
                             <input type="hidden" name="returnTo" value="${returnTo}" data-return-to>
                             <select name="guildId"
                                     onchange="this.form.submit()"
-                                    class="w-full bg-slate-950 border border-slate-800 focus:border-[#FFAA00] text-white text-xs font-bold px-3 py-2 rounded-xl outline-none transition cursor-pointer">
+                                    class="w-full bg-slate-950 border border-slate-800 focus:border-[#FFAA00] text-white text-xs font-bold px-2.5 py-1.5 rounded-xl outline-none transition cursor-pointer">
                                 ${managedGuilds
                                   .map(
                                     g =>
@@ -487,9 +499,9 @@ function getNav (activePage, reqOrUser) {
                 </div>
 
                 <!-- 3. Dashboard Activity Feed -->
-                <div class="px-4 py-3 border-b border-slate-800/80">
-                    <div class="flex items-center justify-between mb-2">
-                        <p class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Your Recent Activity</p>
+                <div class="px-3.5 py-2.5 border-b border-slate-800/80">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <p class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Recent Activity</p>
                         <a href="/logs?user=${sanitize(
                           user.id
                         )}" class="text-[9px] font-black text-[#FFAA00] hover:underline uppercase tracking-wider">Full History →</a>
@@ -497,29 +509,22 @@ function getNav (activePage, reqOrUser) {
                     ${
                       recentUserActions.length > 0
                         ? `
-                        <div class="space-y-1.5">
+                        <div class="space-y-1">
                             ${recentUserActions
                               .map(
                                 a => `
-                                <div class="flex items-center justify-between gap-2 bg-slate-950/50 border border-slate-800/60 rounded-lg px-2.5 py-1.5">
-                                    <div class="min-w-0 flex-1">
-                                        <div class="flex items-center gap-1.5">
-                                            <span class="px-1.5 py-0.5 rounded border text-[7px] font-black uppercase shrink-0 ${getActionColor(
-                                              a.action
-                                            )}">${sanitize(
-                                              a.action.replace(/_/g, ' ')
-                                            )}</span>
-                                            <p class="text-[11px] text-slate-200 font-medium truncate">${sanitize(
-                                              a.details
-                                            )}</p>
-                                        </div>
-                                        ${
-                                          a.guild_name
-                                            ? `<p class="text-[9px] text-slate-600 truncate mt-0.5">${sanitize(
-                                                a.guild_name
-                                              )}</p>`
-                                            : ''
-                                        }
+                                <div class="flex items-center justify-between gap-2 bg-slate-950/50 border border-slate-800/60 rounded-lg px-2 py-1" title="${sanitize(
+                                  a.guild_name || ''
+                                )}">
+                                    <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                                        <span class="px-1.5 py-0.5 rounded border text-[7px] font-black uppercase shrink-0 ${getActionColor(
+                                          a.action
+                                        )}">${sanitize(
+                                  a.action.replace(/_/g, ' ')
+                                )}</span>
+                                        <p class="text-[10px] text-slate-200 font-medium truncate">${sanitize(
+                                          a.details
+                                        )}</p>
                                     </div>
                                     <span class="text-[9px] mono text-slate-500 shrink-0" data-timestamp="${sanitize(
                                       a.timestamp
@@ -530,43 +535,41 @@ function getNav (activePage, reqOrUser) {
                               .join('')}
                         </div>
                     `
-                        : `<p class="text-[11px] text-slate-600 italic py-1">No recent actions logged yet.</p>`
+                        : `<p class="text-[10px] text-slate-600 italic">No recent actions logged yet.</p>`
                     }
                 </div>
 
                 <!-- 4. User Preferences (localStorage) -->
-                <div class="px-4 py-3 border-b border-slate-800/80 space-y-2.5">
-                    <p class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Preferences</p>
-
+                <div class="px-3.5 py-2.5 border-b border-slate-800/80 space-y-1.5">
                     <div class="flex items-center justify-between gap-2">
-                        <span class="text-[10px] font-bold text-slate-300">Table Density</span>
+                        <span class="text-[10px] font-bold text-slate-400">Density</span>
                         <div class="flex items-center bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-                            <button type="button" data-pref-density="comfortable" class="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Comfortable</button>
-                            <button type="button" data-pref-density="compact" class="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Compact</button>
+                            <button type="button" data-pref-density="comfortable" class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Comfortable</button>
+                            <button type="button" data-pref-density="compact" class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Compact</button>
                         </div>
                     </div>
 
                     <div class="flex items-center justify-between gap-2">
-                        <span class="text-[10px] font-bold text-slate-300">Timestamps</span>
+                        <span class="text-[10px] font-bold text-slate-400">Timestamps</span>
                         <div class="flex items-center bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-                            <button type="button" data-pref-ts="relative" class="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Relative</button>
-                            <button type="button" data-pref-ts="exact" class="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Exact</button>
+                            <button type="button" data-pref-ts="relative" class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Relative</button>
+                            <button type="button" data-pref-ts="exact" class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider transition cursor-pointer">Exact</button>
                         </div>
                     </div>
 
                     <div class="flex items-center justify-between gap-2">
-                        <span class="text-[10px] font-bold text-slate-300">Accent Theme</span>
-                        <div class="flex items-center gap-1.5">
-                            <button type="button" data-pref-accent="impulse" title="Impulse Amber (#FFAA00)" class="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-800 bg-slate-950 text-[9px] font-black uppercase tracking-wider transition cursor-pointer">
-                                <span class="w-2.5 h-2.5 rounded-full bg-[#FFAA00]"></span>
+                        <span class="text-[10px] font-bold text-slate-400">Accent</span>
+                        <div class="flex items-center gap-1">
+                            <button type="button" data-pref-accent="impulse" title="Impulse Amber (#FFAA00)" class="flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-800 bg-slate-950 text-[9px] font-black uppercase tracking-wider transition cursor-pointer">
+                                <span class="w-2 h-2 rounded-full bg-[#FFAA00]"></span>
                                 <span>Impulse</span>
                             </button>
-                            <button type="button" data-pref-accent="chain" title="Chain Teal (#38bdf8)" class="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-800 bg-slate-950 text-[9px] font-black uppercase tracking-wider transition cursor-pointer">
-                                <span class="w-2.5 h-2.5 rounded-full bg-[#38bdf8]"></span>
+                            <button type="button" data-pref-accent="chain" title="Chain Teal (#95edc3)" class="flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-800 bg-slate-950 text-[9px] font-black uppercase tracking-wider transition cursor-pointer">
+                                <span class="w-2 h-2 rounded-full bg-[#95edc3]"></span>
                                 <span>Chain</span>
                             </button>
-                            <button type="button" data-pref-accent="repeat" title="Repeat Purple (#a855f7)" class="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-800 bg-slate-950 text-[9px] font-black uppercase tracking-wider transition cursor-pointer">
-                                <span class="w-2.5 h-2.5 rounded-full bg-[#a855f7]"></span>
+                            <button type="button" data-pref-accent="repeat" title="Repeat Purple (#6b4bc4)" class="flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-800 bg-slate-950 text-[9px] font-black uppercase tracking-wider transition cursor-pointer">
+                                <span class="w-2 h-2 rounded-full bg-[#6b4bc4]"></span>
                                 <span>Repeat</span>
                             </button>
                         </div>
@@ -574,34 +577,36 @@ function getNav (activePage, reqOrUser) {
                 </div>
 
                 <!-- 5. Quick Links & Diagnostics -->
-                <div class="p-2 bg-slate-950/40">
-                    <a href="/invite" class="flex items-center gap-2.5 px-3 py-2 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
-                        <svg class="w-3.5 h-3.5 text-[#FFAA00] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
-                        </svg>
-                        <span>Add Bot to Server</span>
-                    </a>
-                    <a href="https://discord.com/users/809204882997248091" target="_blank" rel="noopener noreferrer" class="flex items-center gap-2.5 px-3 py-2 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
-                        <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
-                        </svg>
-                        <span>Report a Bug</span>
-                    </a>
-                    <form method="POST" action="/profile/refresh-permissions" class="m-0">
+                <div class="p-1.5 bg-slate-950/40">
+                    <div class="grid grid-cols-2 gap-1">
+                        <a href="/invite" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-bold text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
+                            <svg class="w-3 h-3 text-[#FFAA00] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
+                            </svg>
+                            <span class="truncate">Add Bot</span>
+                        </a>
+                        <a href="https://discord.com/users/809204882997248091" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-bold text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
+                            <svg class="w-3 h-3 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
+                            </svg>
+                            <span class="truncate">Report a Bug</span>
+                        </a>
+                    </div>
+                    <form method="POST" action="/profile/refresh-permissions" class="m-0 mt-0.5">
                         ${req ? csrfInput(req) : ''}
                         <input type="hidden" name="returnTo" value="${returnTo}" data-return-to>
-                        <button type="submit" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white hover:bg-slate-800/60 transition text-left cursor-pointer">
-                            <svg class="w-3.5 h-3.5 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <button type="submit" class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[10px] font-bold text-slate-300 hover:text-white hover:bg-slate-800/60 transition text-left cursor-pointer">
+                            <svg class="w-3 h-3 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
                             </svg>
                             <span>Refresh Server Permissions</span>
                         </button>
                     </form>
 
-                    <div class="my-1.5 border-t border-slate-800/80"></div>
+                    <div class="my-1 border-t border-slate-800/80"></div>
 
-                    <a href="/logout" class="flex items-center gap-2.5 px-3 py-2 rounded-xl text-[11px] font-black uppercase tracking-wider text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition">
-                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <a href="/logout" class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition">
+                        <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path>
                         </svg>
                         <span>Terminate Session</span>
@@ -1255,7 +1260,8 @@ async function getNavContext (req) {
         id: guild.id,
         name: guild.name,
         isAdmin,
-        isHelper
+        isHelper,
+        memberDisplayName: member.displayName || null
       })
     }
   }
@@ -1343,7 +1349,7 @@ async function getNavContext (req) {
              WHERE audit_logs.user_id = ?
                AND audit_logs.guild_id IN (${managedIds.map(() => '?').join(',')})
              ORDER BY audit_logs.timestamp DESC
-             LIMIT 4`
+             LIMIT 3`
           )
           .all(userId, ...managedIds)
       : db
@@ -1353,7 +1359,7 @@ async function getNavContext (req) {
              LEFT JOIN guild_settings ON audit_logs.guild_id = guild_settings.guild_id
              WHERE audit_logs.user_id = ?
              ORDER BY audit_logs.timestamp DESC
-             LIMIT 4`
+             LIMIT 3`
           )
           .all(userId)
 
@@ -1368,6 +1374,10 @@ async function getNavContext (req) {
   return {
     managedGuilds,
     activeGuildId,
+    activeDisplayName:
+      activeGuildObj?.memberDisplayName ||
+      req.user.global_name ||
+      req.user.username,
     clearance,
     helperProfile,
     rankInfo,
@@ -1479,16 +1489,19 @@ const getHead = title => `
                 --accent: #FFAA00;
                 --accent-hover: #ffbb33;
                 --accent-rgb: 255, 170, 0;
+                --accent-fg: #000000;
             }
             html[data-accent="chain"] {
-                --accent: #38bdf8;
-                --accent-hover: #7dd3fc;
-                --accent-rgb: 56, 189, 248;
+                --accent: #95edc3;
+                --accent-hover: #b2f2d3;
+                --accent-rgb: 149, 237, 195;
+                --accent-fg: #000000;
             }
             html[data-accent="repeat"] {
-                --accent: #a855f7;
-                --accent-hover: #c084fc;
-                --accent-rgb: 168, 85, 247;
+                --accent: #6b4bc4;
+                --accent-hover: #8163d4;
+                --accent-rgb: 107, 75, 196;
+                --accent-fg: #ffffff;
             }
             html, body { overflow-x: hidden; }
             body { font-family: 'Space Grotesk', sans-serif; }
@@ -1514,6 +1527,11 @@ const getHead = title => `
 
             html[data-accent="chain"] .bg-\\[\\#FFAA00\\],
             html[data-accent="repeat"] .bg-\\[\\#FFAA00\\] { background-color: var(--accent); }
+
+            html[data-accent="chain"] .bg-\\[\\#FFAA00\\].text-black,
+            html[data-accent="repeat"] .bg-\\[\\#FFAA00\\].text-black,
+            html[data-accent="chain"] .hover\\:text-black:hover,
+            html[data-accent="repeat"] .hover\\:text-black:hover { color: var(--accent-fg); }
 
             html[data-accent="chain"] .hover\\:bg-\\[\\#FFAA00\\]:hover,
             html[data-accent="repeat"] .hover\\:bg-\\[\\#FFAA00\\]:hover,
@@ -1611,7 +1629,7 @@ const getHead = title => `
             html[data-ts-mode="relative"] [data-pref-ts="relative"],
             html[data-ts-mode="exact"] [data-pref-ts="exact"] {
                 background: var(--accent);
-                color: #000000;
+                color: var(--accent-fg);
             }
             html[data-ts-mode="relative"] [data-pref-ts="exact"],
             html[data-ts-mode="exact"] [data-pref-ts="relative"],
