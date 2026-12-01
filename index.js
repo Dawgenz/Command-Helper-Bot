@@ -324,53 +324,65 @@ const getSettings = guildId =>
 
 function getNav (activePage, user) {
   const current = activePage === 'home' ? 'overview' : activePage
-  const pages = ['overview', 'snippets', 'threads', 'fun', 'logs', 'metrics']
+  const pages = ['overview', 'snippets', 'fun', 'logs', 'metrics']
   const isAdmin = user && user.id === process.env.ADMIN_DISCORD_ID
 
   const profileSection = user
     ? `
-        <div class="flex items-center gap-4 bg-slate-900/80 px-4 py-2 rounded-full border border-slate-800 shadow-xl">
-            <div class="text-right hidden sm:block">
-                <p class="text-[10px] font-black text-white uppercase leading-none">${sanitize(
+        <div class="flex items-center gap-3 bg-slate-900/80 px-3.5 py-2 rounded-full border border-slate-800 shadow-xl shrink-0">
+            <div class="text-right">
+                <p class="text-[11px] font-black text-white uppercase leading-none">${sanitize(
                   user.username
                 )}</p>
-                <a href="/logout" class="text-[8px] font-bold text-rose-500 uppercase hover:text-rose-400 transition-colors">Terminate Session</a>
+                <a href="/logout" class="text-[9px] font-bold text-rose-500 uppercase hover:text-rose-400 transition-colors inline-block mt-0.5">Terminate Session</a>
             </div>
             <img src="https://cdn.discordapp.com/avatars/${user.id}/${
         user.avatar
-      }.png" class="w-8 h-8 rounded-full border-2 border-[#FFAA00]">
+      }.png" class="w-8 h-8 rounded-full border-2 border-[#FFAA00] shrink-0">
         </div>
     `
     : ''
 
   return `
-    <nav class="flex flex-col md:flex-row items-center justify-between gap-6 mb-12">
-        <div class="flex items-center gap-4">
-            <img src="${client.user.displayAvatarURL()}" class="w-10 h-10 rounded-xl shadow-lg border border-[#FFAA00]/30">
-            <div>
-                <h1 class="text-lg font-black text-white uppercase tracking-tighter leading-none">Impulse</h1>
-                <p class="text-[8px] font-bold text-[#FFAA00] uppercase tracking-[0.3em]">Bot Dashboard</p>
+    <nav class="flex flex-col md:flex-row md:items-center justify-between gap-4 md:gap-6 mb-8 md:mb-12">
+        <div class="flex items-center justify-between gap-3 w-full md:w-auto">
+            <div class="flex items-center gap-3 shrink-0">
+                <img src="${
+                  client.user?.displayAvatarURL() ||
+                  'https://cdn.discordapp.com/embed/avatars/0.png'
+                }" class="w-9 h-9 md:w-10 md:h-10 rounded-xl shadow-lg border border-[#FFAA00]/30">
+                <div>
+                    <h1 class="text-base md:text-lg font-black text-white uppercase tracking-tighter leading-none">Impulse</h1>
+                    <p class="text-[8px] font-bold text-[#FFAA00] uppercase tracking-[0.25em]">Bot Dashboard</p>
+                </div>
+            </div>
+            <div class="md:hidden">
+                ${profileSection}
             </div>
         </div>
 
-        <div class="flex items-center bg-slate-900/50 p-1.5 rounded-2xl border border-slate-800 backdrop-blur-md">
-            ${[...pages, ...(isAdmin ? ['admin'] : [])]
-              .map(
-                p => `
-                <a href="/${p === 'overview' ? '' : p}"
-                   class="px-6 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
-                     current === p
-                       ? 'bg-[#FFAA00] text-black shadow-lg shadow-amber-500/10'
-                       : 'text-slate-500 hover:text-white'
-                   }">
-                    ${p}
-                </a>
-            `
-              )
-              .join('')}
+        <div class="w-full md:w-auto overflow-x-auto no-scrollbar">
+            <div class="flex items-center bg-slate-900/50 p-1.5 rounded-2xl border border-slate-800 backdrop-blur-md w-max min-w-full md:min-w-0">
+                ${[...pages, ...(isAdmin ? ['admin'] : [])]
+                  .map(
+                    p => `
+                    <a href="/${p === 'overview' ? '' : p}"
+                       class="px-3.5 sm:px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all whitespace-nowrap ${
+                         current === p
+                           ? 'bg-[#FFAA00] text-black shadow-lg shadow-amber-500/10'
+                           : 'text-slate-400 hover:text-white'
+                       }">
+                        ${p}
+                    </a>
+                `
+                  )
+                  .join('')}
+            </div>
         </div>
 
-        ${profileSection}
+        <div class="hidden md:block shrink-0">
+            ${profileSection}
+        </div>
     </nav>
     `
 }
@@ -378,37 +390,42 @@ function getNav (activePage, user) {
 function getAdminNav (activePage) {
   const pages = ['overview', 'users', 'errors', 'database', 'system']
   return `
-    <nav class="flex flex-col md:flex-row items-center justify-between gap-6 mb-12">
-        <div class="flex items-center gap-4">
-            <div class="w-10 h-10 rounded-xl bg-red-500/20 border border-red-500/40 flex items-center justify-center">
-                <svg class="w-5 h-5 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
-                </svg>
+    <nav class="flex flex-col md:flex-row md:items-center justify-between gap-4 md:gap-6 mb-8 md:mb-12">
+        <div class="flex items-center justify-between gap-3 w-full md:w-auto">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-red-500/20 border border-red-500/40 flex items-center justify-center shrink-0">
+                    <svg class="w-5 h-5 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+                    </svg>
+                </div>
+                <div>
+                    <h1 class="text-base md:text-lg font-black text-white uppercase tracking-tighter leading-none">Impulse <span class="text-red-400">Admin</span></h1>
+                    <p class="text-[8px] font-bold text-red-500 uppercase tracking-[0.25em]">Control Panel • Restricted</p>
+                </div>
             </div>
-            <div>
-                <h1 class="text-lg font-black text-white uppercase tracking-tighter leading-none">Impulse <span class="text-red-400">Admin</span></h1>
-                <p class="text-[8px] font-bold text-red-500 uppercase tracking-[0.3em]">Control Panel • Restricted</p>
+            <a href="/admin/logout" class="md:hidden text-[9px] font-black text-rose-400 hover:text-white uppercase tracking-widest transition">Terminate →</a>
+        </div>
+
+        <div class="w-full md:w-auto overflow-x-auto no-scrollbar">
+            <div class="flex items-center bg-slate-900/50 p-1.5 rounded-2xl border border-red-900/30 backdrop-blur-md w-max min-w-full md:min-w-0">
+                ${pages
+                  .map(
+                    p => `
+                    <a href="/admin/${p === 'overview' ? '' : p}" 
+                       class="px-3.5 sm:px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all whitespace-nowrap ${
+                         activePage === p
+                           ? 'bg-red-500 text-white shadow-lg shadow-red-500/20'
+                           : 'text-slate-400 hover:text-white'
+                       }">
+                        ${p}
+                    </a>
+                `
+                  )
+                  .join('')}
             </div>
         </div>
 
-        <div class="flex items-center bg-slate-900/50 p-1.5 rounded-2xl border border-red-900/30 backdrop-blur-md">
-            ${pages
-              .map(
-                p => `
-                <a href="/admin/${p === 'overview' ? '' : p}" 
-                   class="px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
-                     activePage === p
-                       ? 'bg-red-500 text-white shadow-lg shadow-red-500/20'
-                       : 'text-slate-500 hover:text-white'
-                   }">
-                    ${p}
-                </a>
-            `
-              )
-              .join('')}
-        </div>
-
-        <div class="flex items-center gap-3">
+        <div class="hidden md:flex items-center gap-3 shrink-0">
             <span class="text-[9px] font-black text-red-500 uppercase tracking-widest bg-red-500/10 px-3 py-1.5 rounded-lg border border-red-500/20">⚡ Root Access</span>
             <a href="/admin/logout" class="text-[9px] font-black text-slate-500 hover:text-white uppercase tracking-widest transition">Terminate →</a>
         </div>
@@ -906,7 +923,7 @@ app.get('/logout', (req, res) => {
 const getHead = title => `
     <head>
         <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"> 
+        <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>${title}</title>
         <link rel="icon" type="image/png" href="${
           client.user?.displayAvatarURL() ||
@@ -915,6 +932,7 @@ const getHead = title => `
         <script src="https://cdn.tailwindcss.com"></script>
         <style>
             @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;500;700&family=JetBrains+Mono&display=swap');
+            html, body { overflow-x: hidden; }
             body { font-family: 'Space Grotesk', sans-serif; }
             .mono { font-family: 'JetBrains Mono', monospace; }
             .glow-amber { box-shadow: 0 0 20px rgba(255, 170, 0, 0.15); }
@@ -1926,238 +1944,8 @@ app.get('/logs', async (req, res) => {
     `)
 })
 
-app.get('/threads', async (req, res) => {
-  if (!req.isAuthenticated()) return res.redirect('/auth/discord')
-
-  const allSettings = db.prepare(`SELECT * FROM guild_settings`).all()
-  const authorizedGuilds = []
-
-  for (const settings of allSettings) {
-    const guild = client.guilds.cache.get(settings.guild_id)
-    if (!guild) continue
-    try {
-      const member = await guild.members.fetch(req.user.id)
-      if (
-        member.permissions.has(PermissionFlagsBits.Administrator) ||
-        hasHelperRole(member, settings)
-      ) {
-        const timers = db
-          .prepare(
-            'SELECT thread_id, lock_at FROM pending_locks WHERE guild_id = ?'
-          )
-          .all(settings.guild_id)
-        const threadTracking = db
-          .prepare(
-            'SELECT COUNT(*) as count FROM thread_tracking WHERE guild_id = ?'
-          )
-          .get(settings.guild_id).count
-        authorizedGuilds.push({ ...settings, timers, threadTracking })
-      }
-    } catch (e) {}
-  }
-
-  res.send(`
-    <html>
-    ${getHead('Impulse | Thread Management')}
-    <body class="bg-[#0b0f1a] text-slate-200 min-h-screen p-6 md:p-8">
-        <div class="max-w-6xl mx-auto">
-            ${getNav('threads', req.user)}
-
-            <div class="mb-10">
-                <h1 class="text-3xl md:text-4xl font-black text-white uppercase tracking-tighter mb-2">
-                    Thread <span class="text-[#FFAA00]">Management</span>
-                </h1>
-                <p class="text-xs text-slate-500 uppercase font-bold tracking-widest">Monitor active timers & thread automation</p>
-            </div>
-
-            <!-- Summary Cards -->
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
-                <div class="bg-gradient-to-br from-emerald-500/10 to-emerald-500/5 backdrop-blur-md p-6 rounded-2xl border border-emerald-500/20 shadow-lg">
-                    <div class="flex items-center justify-between mb-4">
-                        <h3 class="text-[10px] font-black text-emerald-400 uppercase tracking-widest">Active Timers</h3>
-                        <svg class="w-6 h-6 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                        </svg>
-                    </div>
-                    <p class="text-4xl font-black text-white mb-1">${authorizedGuilds.reduce(
-                      (acc, g) => acc + g.timers.length,
-                      0
-                    )}</p>
-                    <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Pending locks across all servers</p>
-                </div>
-
-                <div class="bg-gradient-to-br from-blue-500/10 to-blue-500/5 backdrop-blur-md p-6 rounded-2xl border border-blue-500/20 shadow-lg">
-                    <div class="flex items-center justify-between mb-4">
-                        <h3 class="text-[10px] font-black text-blue-400 uppercase tracking-widest">Tracked Threads</h3>
-                        <svg class="w-6 h-6 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z"></path>
-                        </svg>
-                    </div>
-                    <p class="text-4xl font-black text-white mb-1">${authorizedGuilds.reduce(
-                      (acc, g) => acc + g.threadTracking,
-                      0
-                    )}</p>
-                    <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Threads monitored for auto-close</p>
-                </div>
-
-                <div class="bg-gradient-to-br from-amber-500/10 to-amber-500/5 backdrop-blur-md p-6 rounded-2xl border border-amber-500/20 shadow-lg">
-                    <div class="flex items-center justify-between mb-4">
-                        <h3 class="text-[10px] font-black text-amber-400 uppercase tracking-widest">Configured Servers</h3>
-                        <svg class="w-6 h-6 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path>
-                        </svg>
-                    </div>
-                    <p class="text-4xl font-black text-white mb-1">${
-                      authorizedGuilds.length
-                    }</p>
-                    <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">With active thread automation</p>
-                </div>
-            </div>
-
-            <!-- Server Thread Details -->
-            <div class="space-y-6">
-                ${authorizedGuilds
-                  .map(
-                    s => `
-                    <div class="bg-slate-900/40 backdrop-blur-md rounded-2xl border border-slate-800/50 overflow-hidden shadow-xl">
-                        <div class="p-6 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900/20">
-                            <div>
-                                <h3 class="text-xl font-black text-white uppercase tracking-tight mb-1">${
-                                  s.guild_name
-                                }</h3>
-                                <div class="flex items-center gap-4 text-[10px] text-slate-500 uppercase font-bold tracking-wider">
-                                    <span>Forum: <span class="text-[#FFAA00]">#${sanitize(getReadableName(s.forum_id, s.guild_id))}</span></span>
-                                    <span>•</span>
-                                    <span>${
-                                      s.timers.length
-                                    } Active Timers</span>
-                                    <span>•</span>
-                                    <span>${s.threadTracking} Tracked</span>
-                                </div>
-                            </div>
-                            <div class="flex items-center gap-2">
-                                <span class="text-[9px] px-3 py-1.5 rounded-lg ${
-                                  s.timers.length > 0
-                                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                    : 'bg-slate-800 text-slate-500 border border-slate-700'
-                                } font-black uppercase">
-                                    ${s.timers.length > 0 ? 'Active' : 'Idle'}
-                                </span>
-                            </div>
-                        </div>
-
-                        ${
-                          s.timers.length > 0
-                            ? `
-                            <div class="p-6">
-                                <p class="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-4">Pending Lock Queue</p>
-                                <div class="space-y-3">
-                                    ${s.timers
-                                      .map(
-                                        t => `
-                                        <div class="flex items-center justify-between bg-black/40 p-4 rounded-xl border border-slate-800/50 hover:border-[#FFAA00]/30 transition">
-                                            <div class="flex items-center gap-4">
-                                                <div class="bg-slate-800 px-3 py-2 rounded-lg">
-                                                    <p class="text-[10px] mono text-slate-500 font-bold">ID: ${t.thread_id.slice(
-                                                      -8
-                                                    )}</p>
-                                                </div>
-                                                <div>
-                                                    <p class="text-xs font-bold text-white">Thread Lock Scheduled</p>
-                                                    <p class="text-[10px] text-slate-600 uppercase tracking-wider font-bold mt-0.5">Auto-lock timer running</p>
-                                                </div>
-                                            </div>
-                                            <div class="flex items-center gap-4">
-                                                <div class="text-right">
-                                                    <p class="text-[9px] text-slate-600 uppercase font-bold tracking-wider">Time Remaining</p>
-                                                    <p class="text-lg font-black text-emerald-400 mono" data-expire="${
-                                                      t.lock_at
-                                                    }">--:--</p>
-                                                </div>
-                                                <svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                                                </svg>
-                                            </div>
-                                        </div>
-                                    `
-                                      )
-                                      .join('')}
-                                </div>
-                            </div>
-                        `
-                            : `
-                            <div class="p-12 text-center">
-                                <svg class="w-12 h-12 text-slate-700 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                                </svg>
-                                <p class="text-sm font-bold text-slate-600 uppercase tracking-widest">All Clear</p>
-                                <p class="text-xs text-slate-700 mt-1">No pending thread locks</p>
-                            </div>
-                        `
-                        }
-
-                        <div class="p-4 bg-slate-900/20 border-t border-slate-800">
-                            <div class="flex items-center justify-between text-[10px]">
-                                <div class="flex items-center gap-6">
-                                    <span class="text-slate-600 uppercase font-bold tracking-wider">Configuration</span>
-                                    <span class="text-slate-500">Resolved Tag: <code class="text-[#FFAA00] bg-[#FFAA00]/10 px-2 py-0.5 rounded">${
-                                      s.resolved_tag
-                                    }</code></span>
-                                    <span class="text-slate-500">Duplicate Tag: <code class="text-sky-400 bg-sky-400/10 px-2 py-0.5 rounded">${
-                                      s.duplicate_tag
-                                    }</code></span>
-                                    ${
-                                      s.unanswered_tag
-                                        ? `<span class="text-slate-500">Unanswered Tag: <code class="text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded">${s.unanswered_tag}</code></span>`
-                                        : ''
-                                    }
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                `
-                  )
-                  .join('')}
-            </div>
-
-            ${
-              authorizedGuilds.length === 0
-                ? `
-                <div class="text-center py-20">
-                    <svg class="w-16 h-16 text-slate-700 mx-auto mb-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"></path>
-                    </svg>
-                    <h3 class="text-xl font-black text-white uppercase tracking-tight mb-2">No Servers Configured</h3>
-                    <p class="text-sm text-slate-500 mb-6">Add the bot to a server and run <code class="bg-slate-800 px-2 py-1 rounded text-[#FFAA00]">/setup</code> to get started</p>
-                    <a href="/invite" class="inline-block bg-[#FFAA00] text-black px-6 py-3 rounded-xl font-black text-xs uppercase tracking-widest hover:bg-[#ffbb33] transition">
-                        Add Bot to Server
-                    </a>
-                </div>
-            `
-                : ''
-            }
-        </div>
-
-        <script>
-            function updateTimers() {
-                document.querySelectorAll('[data-expire]').forEach(el => {
-                    const diff = parseInt(el.getAttribute('data-expire')) - Date.now();
-                    if (diff <= 0) {
-                        el.innerText = "LOCKED";
-                        el.className = "text-lg font-black text-rose-500 mono uppercase";
-                    } else {
-                        const m = Math.floor(diff / 60000);
-                        const s = Math.floor((diff % 60000) / 1000);
-                        el.innerText = m + "m " + s + "s";
-                    }
-                });
-            }
-            setInterval(updateTimers, 1000); 
-            updateTimers();
-        </script>
-    </body>
-    </html>
-    `)
+app.get('/threads', (req, res) => {
+  res.redirect('/metrics')
 })
 
 app.get('/invite', (req, res) => {
@@ -5013,7 +4801,108 @@ app.get('/metrics', async (req, res) => {
                 </div>`
             })()}
 
+            <!-- Active Lock Timers & Thread Automation (merged from /threads) -->
+            ${(() => {
+              const activeTimers = db
+                .prepare(
+                  'SELECT thread_id, lock_at FROM pending_locks WHERE guild_id = ? ORDER BY lock_at ASC'
+                )
+                .all(selectedGuildId)
+              const guildSettings = getSettings(selectedGuildId)
+              const trackedTotal = db
+                .prepare(
+                  'SELECT COUNT(*) as count FROM thread_tracking WHERE guild_id = ?'
+                )
+                .get(selectedGuildId).count
+
+              return `
+                <div class="bg-slate-900/40 border border-slate-800 rounded-2xl overflow-hidden mt-6">
+                    <div class="p-5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                        <div class="flex items-center gap-3">
+                            <div class="w-2 h-2 rounded-full ${
+                              activeTimers.length > 0
+                                ? 'bg-emerald-500 animate-pulse'
+                                : 'bg-slate-600'
+                            }"></div>
+                            <h3 class="text-sm font-black text-white uppercase tracking-tight">
+                                Active Lock Timers (${activeTimers.length})
+                            </h3>
+                        </div>
+                        <div class="flex items-center gap-3 text-[10px] font-bold uppercase text-slate-500">
+                            ${
+                              guildSettings?.forum_id
+                                ? `<span>Forum: <span class="text-[#FFAA00]">#${sanitize(
+                                    getReadableName(
+                                      guildSettings.forum_id,
+                                      selectedGuildId
+                                    )
+                                  )}</span></span>`
+                                : ''
+                            }
+                            <span>•</span>
+                            <span>${trackedTotal} Tracked</span>
+                        </div>
+                    </div>
+                    ${
+                      activeTimers.length === 0
+                        ? `<p class="text-center text-slate-600 py-10 text-xs italic">All clear — no pending 30m thread lock timers.</p>`
+                        : `<div class="divide-y divide-slate-800/40">
+                            ${activeTimers
+                              .map(
+                                t => `
+                                <div class="p-4 hover:bg-white/5 transition flex flex-wrap items-center justify-between gap-4">
+                                    <div class="min-w-0 flex-1">
+                                        <p class="text-xs font-bold text-white truncate">${sanitize(
+                                          getReadableName(
+                                            t.thread_id,
+                                            selectedGuildId
+                                          )
+                                        )}</p>
+                                        <p class="text-[10px] text-slate-500 mono mt-0.5">ID: …${t.thread_id.slice(
+                                          -8
+                                        )}</p>
+                                    </div>
+                                    <div class="flex items-center gap-4 shrink-0">
+                                        <div class="text-right">
+                                            <p class="text-[9px] text-slate-500 uppercase font-bold">Locks In</p>
+                                            <p class="text-sm font-black text-emerald-400 mono" data-expire="${
+                                              t.lock_at
+                                            }">--:--</p>
+                                        </div>
+                                        <a href="https://discord.com/channels/${selectedGuildId}/${
+                                  t.thread_id
+                                }" target="_blank"
+                                           class="text-[9px] font-black uppercase tracking-widest text-[#FFAA00] hover:text-amber-300 border border-[#FFAA00]/30 px-3 py-1.5 rounded-lg transition">
+                                            View →
+                                        </a>
+                                    </div>
+                                </div>
+                            `
+                              )
+                              .join('')}
+                        </div>`
+                    }
+                </div>`
+            })()}
+
         </div>
+        <script>
+            function updateTimers() {
+                document.querySelectorAll('[data-expire]').forEach(el => {
+                    const diff = parseInt(el.getAttribute('data-expire')) - Date.now();
+                    if (diff <= 0) {
+                        el.innerText = "LOCKED";
+                        el.className = "text-sm font-black text-rose-500 mono uppercase";
+                    } else {
+                        const m = Math.floor(diff / 60000);
+                        const s = Math.floor((diff % 60000) / 1000);
+                        el.innerText = m + "m " + s + "s";
+                    }
+                });
+            }
+            setInterval(updateTimers, 1000);
+            updateTimers();
+        </script>
         </body></html>
     `)
 })
