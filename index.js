@@ -5808,7 +5808,11 @@ function buildHangmanEmbed (game) {
   let desc =
     `\`\`\`\n${HANGMAN_STAGES[Math.min(game.wrongCount, 6)]}\n\`\`\`\n` +
     `**Command:** \`/ ${masked}\` *(${game.word.length} letters)*\n` +
-    `**Clue:** ${game.clue}\n` +
+    `**Clue:** ${
+      game.hintRevealed || game.status !== 'playing'
+        ? game.clue
+        : '*Hidden — click 💡 Hint if you get stuck!*'
+    }\n` +
     `**Lives:** ${hearts} (${livesLeft}/${game.maxWrong})\n` +
     `**Guessed:** ${guessedList}`
 
@@ -5868,9 +5872,14 @@ function buildHangmanRows (game, gameId) {
       .setDisabled(disabledAll),
     new ButtonBuilder()
       .setCustomId(`hm_solve_${gameId}`)
-      .setLabel('💡 Solve Command')
+      .setLabel('✨ Solve Command')
       .setStyle(ButtonStyle.Success)
-      .setDisabled(disabledAll)
+      .setDisabled(disabledAll),
+    new ButtonBuilder()
+      .setCustomId(`hm_hint_${gameId}`)
+      .setLabel('💡 Hint')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabledAll || game.hintRevealed)
   )
 
   return [row1, row2, row3]
@@ -6037,6 +6046,14 @@ client.on('interactionCreate', async interaction => {
         const letter = parts[3]
         applyHangmanGuess(game, letter, interaction.user.id)
         if (game.status !== 'playing') hangmanGames.delete(gameId)
+        return interaction.update({
+          embeds: [buildHangmanEmbed(game)],
+          components: buildHangmanRows(game, gameId)
+        })
+      }
+
+      if (action === 'hint') {
+        game.hintRevealed = true
         return interaction.update({
           embeds: [buildHangmanEmbed(game)],
           components: buildHangmanRows(game, gameId)
@@ -7494,6 +7511,7 @@ client.on('interactionCreate', async interaction => {
     const game = {
       word: pick.word,
       clue: pick.clue,
+      hintRevealed: false,
       guessed: new Set(),
       wrongCount: 0,
       maxWrong: 6,
