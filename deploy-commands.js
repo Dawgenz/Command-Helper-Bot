@@ -156,6 +156,20 @@ const commands = [
             option.setName('audit_channel')
                 .setDescription('Channel to mirror important bot actions (optional)')
                 .setRequired(false)),
+
+    // ICR (Impulse / Chain / Repeat) MINI-GAME
+    new SlashCommandBuilder()
+        .setName('icr')
+        .setDescription('Challenge another member to Impulse / Chain / Repeat (Command Block RPS)')
+        .addUserOption(option =>
+            option.setName('opponent')
+                .setDescription('The member you want to challenge')
+                .setRequired(true)),
+
+    // HANGMAN (Bedrock Command Hangman) MINI-GAME
+    new SlashCommandBuilder()
+        .setName('hangman')
+        .setDescription('Play Bedrock Command Hangman with buttons!'),
 ].map(command => command.toJSON());
 
 const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);

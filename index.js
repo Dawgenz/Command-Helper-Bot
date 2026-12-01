@@ -51,7 +51,13 @@ const {
   GatewayIntentBits,
   PermissionFlagsBits,
   EmbedBuilder,
-  Partials
+  Partials,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle
 } = require('discord.js')
 const Database = require('better-sqlite3')
 const path = require('path')
@@ -5723,7 +5729,384 @@ client.on('messageReactionAdd', async (reaction, user) => {
   }
 })
 
+const icrGames = new Map()
+const hangmanGames = new Map()
+
+const BEDROCK_COMMANDS = [
+  { word: 'execute', clue: 'Runs a command on behalf of another entity or at a different position/dimension' },
+  { word: 'scoreboard', clue: 'Tracks, modifies, and displays scores for players and entities' },
+  { word: 'structure', clue: 'Saves or loads 3D builds and entities in the world' },
+  { word: 'tickingarea', clue: 'Keeps specific chunks loaded even when no players are nearby' },
+  { word: 'replaceitem', clue: 'Sets or replaces an item in a specific inventory or armor slot' },
+  { word: 'camerashake', clue: 'Applies a screen-shaking effect to targeted players' },
+  { word: 'playanimation', clue: 'Forces an entity to play a Bedrock animation' },
+  { word: 'dialogue', clue: 'Opens or changes an NPC dialogue scene for a player' },
+  { word: 'fog', clue: 'Pushes or removes custom atmospheric fog presets for players' },
+  { word: 'hud', clue: 'Hides or resets HUD elements like the hotbar or health bar' },
+  { word: 'inputpermission', clue: 'Enables or disables player movement or camera input' },
+  { word: 'music', clue: 'Controls custom background music tracks and volume' },
+  { word: 'ride', clue: 'Makes an entity mount or dismount another entity' },
+  { word: 'scriptevent', clue: 'Sends a custom event message to Bedrock Script API listeners' },
+  { word: 'spreadplayers', clue: 'Randomly teleports entities across a surface area' },
+  { word: 'titleraw', clue: 'Displays JSON-formatted titles, subtitles, or actionbars' },
+  { word: 'tellraw', clue: 'Sends a JSON-formatted chat message to players' },
+  { word: 'testforblocks', clue: 'Compares two regions of blocks to see if they match' },
+  { word: 'clone', clue: 'Copies a region of blocks from one location to another' },
+  { word: 'fill', clue: 'Fills a 3D region with a specified block' },
+  { word: 'particle', clue: 'Spawns visual particle effects at a coordinate' },
+  { word: 'playsound', clue: 'Plays a sound effect to targeted players' },
+  { word: 'summon', clue: 'Spawns an entity at a given location' },
+  { word: 'teleport', clue: 'Moves entities to a new position or rotation' },
+  { word: 'effect', clue: 'Gives or clears potion status effects on entities' },
+  { word: 'enchant', clue: 'Adds an enchantment to a player’s held item' },
+  { word: 'gamemode', clue: 'Changes a player’s game mode (Survival, Creative, Adventure)' },
+  { word: 'gamerule', clue: 'Sets or queries world rules like keepInventory or doDaylightCycle' },
+  { word: 'give', clue: 'Places items directly into a player’s inventory' },
+  { word: 'locate', clue: 'Finds the coordinates of the nearest structure or biome' },
+  { word: 'setblock', clue: 'Changes a single block at specific coordinates' },
+  { word: 'stopsound', clue: 'Stops one or all currently playing sounds for players' },
+  { word: 'damage', clue: 'Deals a specific amount of damage to entities' },
+  { word: 'camera', clue: 'Controls custom camera perspectives, fades, and presets' },
+  { word: 'event', clue: 'Triggers a behavior-pack entity event on matching entities' },
+  { word: 'tag', clue: 'Adds or removes scoreboard tags on entities for selector filtering' }
+]
+
+const HANGMAN_STAGES = [
+  '  +---+\n  |   |\n      |\n      |\n      |\n      |\n=========',
+  '  +---+\n  |   |\n  O   |\n      |\n      |\n      |\n=========',
+  '  +---+\n  |   |\n  O   |\n  |   |\n      |\n      |\n=========',
+  '  +---+\n  |   |\n  O   |\n /|   |\n      |\n      |\n=========',
+  '  +---+\n  |   |\n  O   |\n /|\\  |\n      |\n      |\n=========',
+  '  +---+\n  |   |\n  O   |\n /|\\  |\n /    |\n      |\n=========',
+  '  +---+\n  |   |\n  O   |\n /|\\  |\n / \\  |\n      |\n========='
+]
+
+function buildHangmanEmbed (game) {
+  const masked = game.word
+    .split('')
+    .map(ch => (game.guessed.has(ch) || game.status !== 'playing' ? ch.toUpperCase() : '_'))
+    .join(' ')
+
+  const livesLeft = game.maxWrong - game.wrongCount
+  const hearts = '❤️'.repeat(Math.max(0, livesLeft)) + '🖤'.repeat(Math.min(game.maxWrong, game.wrongCount))
+  const guessedList = [...game.guessed].map(l => l.toUpperCase()).join(', ') || 'None yet'
+
+  const color =
+    game.status === 'won'
+      ? 0x10b981
+      : game.status === 'lost'
+      ? 0xef4444
+      : 0xffaa00
+
+  const title =
+    game.status === 'won'
+      ? `🎉 Command Solved: /${game.word}`
+      : game.status === 'lost'
+      ? `💀 Out of Lives! It was /${game.word}`
+      : '🎮 Bedrock Command Hangman'
+
+  let desc =
+    `\`\`\`\n${HANGMAN_STAGES[Math.min(game.wrongCount, 6)]}\n\`\`\`\n` +
+    `**Command:** \`/ ${masked}\` *(${game.word.length} letters)*\n` +
+    `**Clue:** ${game.clue}\n` +
+    `**Lives:** ${hearts} (${livesLeft}/${game.maxWrong})\n` +
+    `**Guessed:** ${guessedList}`
+
+  if (game.status === 'won' && game.winnerId) {
+    desc += `\n\n🏆 **Solved by <@${game.winnerId}>!**`
+  }
+
+  return new EmbedBuilder()
+    .setTitle(title)
+    .setDescription(desc)
+    .setColor(color)
+    .setFooter({ text: `Started by ${game.hostName} • Impulse Mini-Games` })
+    .setTimestamp()
+}
+
+function buildHangmanRows (game, gameId) {
+  const disabledAll = game.status !== 'playing'
+  const quickLetters = ['a', 'e', 'i', 'o', 'u', 's', 't', 'r', 'n', 'l']
+
+  const row1 = new ActionRowBuilder().addComponents(
+    quickLetters.slice(0, 5).map(l =>
+      new ButtonBuilder()
+        .setCustomId(`hm_let_${gameId}_${l}`)
+        .setLabel(l.toUpperCase())
+        .setStyle(
+          game.guessed.has(l)
+            ? game.word.includes(l)
+              ? ButtonStyle.Success
+              : ButtonStyle.Danger
+            : ButtonStyle.Secondary
+        )
+        .setDisabled(disabledAll || game.guessed.has(l))
+    )
+  )
+
+  const row2 = new ActionRowBuilder().addComponents(
+    quickLetters.slice(5, 10).map(l =>
+      new ButtonBuilder()
+        .setCustomId(`hm_let_${gameId}_${l}`)
+        .setLabel(l.toUpperCase())
+        .setStyle(
+          game.guessed.has(l)
+            ? game.word.includes(l)
+              ? ButtonStyle.Success
+              : ButtonStyle.Danger
+            : ButtonStyle.Secondary
+        )
+        .setDisabled(disabledAll || game.guessed.has(l))
+    )
+  )
+
+  const row3 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`hm_pick_${gameId}`)
+      .setLabel('🔤 Guess Any Letter')
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(disabledAll),
+    new ButtonBuilder()
+      .setCustomId(`hm_solve_${gameId}`)
+      .setLabel('💡 Solve Command')
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(disabledAll)
+  )
+
+  return [row1, row2, row3]
+}
+
+function applyHangmanGuess (game, rawInput, userId) {
+  const clean = rawInput.toLowerCase().replace(/^\/+/, '').replace(/[^a-z]/g, '')
+  if (!clean) return { ok: false, message: '❌ Please enter letters only (A–Z).' }
+
+  if (clean.length === 1) {
+    if (game.guessed.has(clean)) {
+      return { ok: false, message: `⚠️ \`${clean.toUpperCase()}\` has already been guessed!` }
+    }
+    game.guessed.add(clean)
+    if (!game.word.includes(clean)) {
+      game.wrongCount++
+    }
+    const allRevealed = game.word.split('').every(ch => game.guessed.has(ch))
+    if (allRevealed) {
+      game.status = 'won'
+      game.winnerId = userId
+    } else if (game.wrongCount >= game.maxWrong) {
+      game.status = 'lost'
+    }
+    return { ok: true }
+  }
+
+  // Full word guess
+  if (clean === game.word) {
+    for (const ch of game.word) game.guessed.add(ch)
+    game.status = 'won'
+    game.winnerId = userId
+    return { ok: true }
+  } else {
+    game.wrongCount++
+    if (game.wrongCount >= game.maxWrong) {
+      game.status = 'lost'
+    }
+    return { ok: true, wrongWord: clean }
+  }
+}
+
 client.on('interactionCreate', async interaction => {
+  if (interaction.isButton()) {
+    const id = interaction.customId
+
+    // --- ICR BUTTON HANDLER ---
+    if (id.startsWith('icr_')) {
+      const parts = id.split('_') // icr_<gameId>_<choice>
+      const gameId = parts[1]
+      const choice = parts[2]
+      const game = icrGames.get(gameId)
+
+      if (!game) {
+        return interaction.reply({
+          content: '⌛ This Impulse / Chain / Repeat match has expired.',
+          ephemeral: true
+        })
+      }
+
+      if (
+        interaction.user.id !== game.p1 &&
+        interaction.user.id !== game.p2
+      ) {
+        return interaction.reply({
+          content: `❌ This match is between <@${game.p1}> and <@${game.p2}>! Start your own with \`/icr\`.`,
+          ephemeral: true
+        })
+      }
+
+      if (game.choices[interaction.user.id]) {
+        return interaction.reply({
+          content: `⚠️ You already locked in **${game.choices[interaction.user.id]}**! Waiting for your opponent.`,
+          ephemeral: true
+        })
+      }
+
+      game.choices[interaction.user.id] = choice
+
+      if (!game.choices[game.p1] || !game.choices[game.p2]) {
+        const waitingFor = !game.choices[game.p1] ? game.p1 : game.p2
+        await interaction.reply({
+          content: `✅ Locked in **${choice.toUpperCase()}**! Waiting for <@${waitingFor}>...`,
+          ephemeral: true
+        })
+        return
+      }
+
+      // Both players chose — resolve match!
+      const c1 = game.choices[game.p1]
+      const c2 = game.choices[game.p2]
+      icrGames.delete(gameId)
+
+      const icons = { impulse: '⚡ Impulse', chain: '🔗 Chain', repeat: '🔁 Repeat' }
+      const rules = {
+        repeat_impulse: 'Repeat overwhelms a single Impulse pulse!',
+        impulse_chain: 'Chain blocks need an initial Impulse to fire!',
+        chain_repeat: 'Structured Chain sequence redirects an infinite Repeat loop!'
+      }
+
+      let outcomeText
+      let color = 0xffaa00
+      if (c1 === c2) {
+        outcomeText = `🤝 **Deadlock Tie!** Both command blocks chose **${icons[c1]}**.`
+      } else if (
+        (c1 === 'repeat' && c2 === 'impulse') ||
+        (c1 === 'impulse' && c2 === 'chain') ||
+        (c1 === 'chain' && c2 === 'repeat')
+      ) {
+        color = 0x10b981
+        outcomeText = `🏆 **<@${game.p1}> wins!**\n*${rules[`${c1}_${c2}`]}*`
+      } else {
+        color = 0x10b981
+        outcomeText = `🏆 **<@${game.p2}> wins!**\n*${rules[`${c2}_${c1}`]}*`
+      }
+
+      const resultEmbed = new EmbedBuilder()
+        .setTitle('⚡ Impulse • Chain • Repeat — Results')
+        .setDescription(
+          `<@${game.p1}> chose **${icons[c1]}**\n` +
+            `<@${game.p2}> chose **${icons[c2]}**\n\n` +
+            outcomeText
+        )
+        .setColor(color)
+        .setTimestamp()
+        .setFooter({ text: 'Impulse Mini-Games' })
+
+      const disabledRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId('icr_done_1')
+          .setLabel('⚡ Impulse')
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(true),
+        new ButtonBuilder()
+          .setCustomId('icr_done_2')
+          .setLabel('🔗 Chain')
+          .setStyle(ButtonStyle.Success)
+          .setDisabled(true),
+        new ButtonBuilder()
+          .setCustomId('icr_done_3')
+          .setLabel('🔁 Repeat')
+          .setStyle(ButtonStyle.Danger)
+          .setDisabled(true)
+      )
+
+      return interaction.update({ embeds: [resultEmbed], components: [disabledRow] })
+    }
+
+    // --- HANGMAN BUTTON HANDLERS ---
+    if (id.startsWith('hm_')) {
+      const parts = id.split('_')
+      const action = parts[1]
+      const gameId = parts[2]
+      const game = hangmanGames.get(gameId)
+
+      if (!game || game.status !== 'playing') {
+        return interaction.reply({
+          content: '⌛ This Hangman game has ended or expired. Start a new one with `/hangman`!',
+          ephemeral: true
+        })
+      }
+
+      if (action === 'let') {
+        const letter = parts[3]
+        applyHangmanGuess(game, letter, interaction.user.id)
+        if (game.status !== 'playing') hangmanGames.delete(gameId)
+        return interaction.update({
+          embeds: [buildHangmanEmbed(game)],
+          components: buildHangmanRows(game, gameId)
+        })
+      }
+
+      if (action === 'pick') {
+        const modal = new ModalBuilder()
+          .setCustomId(`hm_modal_letter_${gameId}`)
+          .setTitle('Guess a Letter (A–Z)')
+        const input = new TextInputBuilder()
+          .setCustomId('guess_input')
+          .setLabel('Enter a single letter')
+          .setStyle(TextInputStyle.Short)
+          .setMinLength(1)
+          .setMaxLength(1)
+          .setPlaceholder('e.g. X')
+          .setRequired(true)
+        modal.addComponents(new ActionRowBuilder().addComponents(input))
+        return interaction.showModal(modal)
+      }
+
+      if (action === 'solve') {
+        const modal = new ModalBuilder()
+          .setCustomId(`hm_modal_word_${gameId}`)
+          .setTitle('Solve the Bedrock Command')
+        const input = new TextInputBuilder()
+          .setCustomId('guess_input')
+          .setLabel('Enter the full command name (no / needed)')
+          .setStyle(TextInputStyle.Short)
+          .setMinLength(2)
+          .setMaxLength(30)
+          .setPlaceholder('e.g. execute')
+          .setRequired(true)
+        modal.addComponents(new ActionRowBuilder().addComponents(input))
+        return interaction.showModal(modal)
+      }
+    }
+    return
+  }
+
+  if (interaction.isModalSubmit()) {
+    if (interaction.customId.startsWith('hm_modal_')) {
+      const parts = interaction.customId.split('_') // hm_modal_<type>_<gameId>
+      const gameId = parts[3]
+      const game = hangmanGames.get(gameId)
+
+      if (!game || game.status !== 'playing') {
+        return interaction.reply({
+          content: '⌛ This Hangman game has already ended.',
+          ephemeral: true
+        })
+      }
+
+      const raw = interaction.fields.getTextInputValue('guess_input')
+      const res = applyHangmanGuess(game, raw, interaction.user.id)
+      if (!res.ok) {
+        return interaction.reply({ content: res.message, ephemeral: true })
+      }
+
+      if (game.status !== 'playing') hangmanGames.delete(gameId)
+
+      await interaction.update({
+        embeds: [buildHangmanEmbed(game)],
+        components: buildHangmanRows(game, gameId)
+      })
+    }
+    return
+  }
+
   if (!interaction.isChatInputCommand()) return
 
   const userId = interaction.user.id
@@ -7029,6 +7412,102 @@ client.on('interactionCreate', async interaction => {
         '❌ An error occurred during bulk close. Check the logs.'
       )
     }
+  }
+
+  if (interaction.commandName === 'icr') {
+    if (settings.fun_features_enabled === 0) {
+      return interaction.reply({
+        content: '❌ Fun mini-games are currently disabled in this server.',
+        ephemeral: true
+      })
+    }
+
+    const opponent = interaction.options.getUser('opponent')
+    if (opponent.bot) {
+      return interaction.reply({
+        content: '❌ You cannot challenge a bot! Pick another server member.',
+        ephemeral: true
+      })
+    }
+    if (opponent.id === interaction.user.id) {
+      return interaction.reply({
+        content: '❌ You cannot challenge yourself!',
+        ephemeral: true
+      })
+    }
+
+    const gameId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+    icrGames.set(gameId, {
+      p1: interaction.user.id,
+      p2: opponent.id,
+      choices: {}
+    })
+    setTimeout(() => icrGames.delete(gameId), 5 * 60 * 1000)
+
+    const embed = new EmbedBuilder()
+      .setTitle('⚡ Impulse • Chain • Repeat')
+      .setDescription(
+        `<@${interaction.user.id}> challenged <@${opponent.id}>!\n\n` +
+          `**Rules:**\n` +
+          `• 🔁 **Repeat** beats ⚡ **Impulse** *(overwhelms a single pulse)*\n` +
+          `• ⚡ **Impulse** beats 🔗 **Chain** *(chain needs an impulse to fire)*\n` +
+          `• 🔗 **Chain** beats 🔁 **Repeat** *(redirects an infinite loop)*\n\n` +
+          `*Both players: click a button below to lock in your hidden choice!*`
+      )
+      .setColor(IMPULSE_COLOR)
+      .setFooter({ text: 'Impulse Mini-Games • Expires in 5m' })
+      .setTimestamp()
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`icr_${gameId}_impulse`)
+        .setLabel('⚡ Impulse')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`icr_${gameId}_chain`)
+        .setLabel('🔗 Chain')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`icr_${gameId}_repeat`)
+        .setLabel('🔁 Repeat')
+        .setStyle(ButtonStyle.Danger)
+    )
+
+    return interaction.reply({
+      content: `<@${opponent.id}>`,
+      embeds: [embed],
+      components: [row]
+    })
+  }
+
+  if (interaction.commandName === 'hangman') {
+    if (settings.fun_features_enabled === 0) {
+      return interaction.reply({
+        content: '❌ Fun mini-games are currently disabled in this server.',
+        ephemeral: true
+      })
+    }
+
+    const pick =
+      BEDROCK_COMMANDS[Math.floor(Math.random() * BEDROCK_COMMANDS.length)]
+    const gameId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+    const game = {
+      word: pick.word,
+      clue: pick.clue,
+      guessed: new Set(),
+      wrongCount: 0,
+      maxWrong: 6,
+      status: 'playing',
+      winnerId: null,
+      hostName: interaction.user.username
+    }
+    hangmanGames.set(gameId, game)
+    setTimeout(() => hangmanGames.delete(gameId), 10 * 60 * 1000)
+
+    return interaction.reply({
+      embeds: [buildHangmanEmbed(game)],
+      components: buildHangmanRows(game, gameId)
+    })
   }
 })
 
